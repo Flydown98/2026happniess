@@ -45,6 +45,7 @@ class Solapi:
                     "variables": {
                         "#{이름}": application["name"],
                         "#{참가권번호}": application["ticket"],
+                        "#{참가토큰}": application["confirmation_token"],
                     },
                 },
             }],

@@ -22,3 +22,8 @@ th { background: #e4eee6; }
 .failed, .unknown { background: #fce5db; color: #7f2d19; }
 .pending, .sending { background: #fff0c9; color: #623f05; }
 [role=alert] { color: #942d20; }
+.forms { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: 1rem; }
+.forms .application { max-width: none; align-content: start; }
+.check { display: flex; align-items: start; }
+.check input { width: auto; }
+.queued { background: #fff0c9; color: #623f05; }

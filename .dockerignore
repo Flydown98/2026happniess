@@ -4,3 +4,5 @@
 !solapi.py
 !style.css
 !docker-entrypoint.sh
+!roster.py
+!requirements.txt

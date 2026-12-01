@@ -3,3 +3,4 @@
 !app.py
 !solapi.py
 !style.css
+!docker-entrypoint.sh

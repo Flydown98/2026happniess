@@ -8,6 +8,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 RUN mkdir data && chown 10001:10001 data
 COPY --chmod=0644 app.py solapi.py style.css ./
-USER 10001:10001
+COPY --chmod=0755 docker-entrypoint.sh /usr/local/bin/ticket-entrypoint
 EXPOSE 3000
+ENTRYPOINT ["/usr/local/bin/ticket-entrypoint"]
 CMD ["python3", "app.py"]

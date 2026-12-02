@@ -313,3 +313,16 @@ select {
 }
 .ticket-card .ticket-actions.single-step { grid-template-columns: minmax(0, 1fr); }
 .select-field { display: grid; gap: .48rem; min-width: 0; }
+.edit-link { display: inline-block; margin-top: .45rem; font-size: .79rem; }
+.participant-edit {
+  display: grid;
+  gap: 1rem;
+  width: min(100%, 33rem);
+  padding: clamp(1rem, 4vw, 1.5rem);
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 17px;
+  box-shadow: var(--shadow);
+}
+.participant-edit p { color: var(--muted); }
+.edit-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; }

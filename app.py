@@ -332,6 +332,23 @@ def kst(value):
     return utc.astimezone(KST).strftime("%Y-%m-%d %H:%M KST")
 
 
+def participant_option_fields(category="", meal=""):
+    category_options = '<option value="">구분 선택</option>' + "".join(
+        f'<option value="{value}"{" selected" if value == category else ""}>{value}</option>'
+        for value in CATEGORIES
+    )
+    meal_options = '<option value="">대상 여부 선택</option>' + "".join(
+        f'<option value="{value}"{" selected" if value == meal else ""}>{value}</option>'
+        for value in MEAL_OPTIONS
+    )
+    return f"""<div class="fields">
+      <div class="select-field"><label for="participant-category">구분</label>
+        <select id="participant-category" name="category" required>{category_options}</select></div>
+      <div class="select-field"><label for="participant-meal">도시락 수령 대상</label>
+        <select id="participant-meal" name="meal_eligible" required>{meal_options}</select></div>
+    </div>"""
+
+
 class App(BaseHTTPRequestHandler):
     def log_request(self, code="-", size="-"):
         path = urlsplit(self.path).path
@@ -368,7 +385,7 @@ class App(BaseHTTPRequestHandler):
                   </section>
                   <section class="login-panel"><h1>{title}</h1>{content}</section>
                 </main>"""
-        live = layout in ("dashboard", "ticket") and status == 200
+        live = status == 200 and (layout == "ticket" or urlsplit(self.path).path == "/admin")
         revision = '"' + hashlib.sha256(frame.encode()).hexdigest()[:24] + '"' if live else ""
         if live and self.command == "GET" and self.headers.get("If-None-Match") == revision:
             self.respond(304, headers={"ETag": revision})
@@ -474,6 +491,8 @@ class App(BaseHTTPRequestHandler):
                     arrival += self.action_form("cancel-arrival", person_id, "참여 확인 취소")
             if row["meal_at"]:
                 meal = f'<span class="status confirmed">수령 완료</span><small>{kst(row["meal_at"])}</small>'
+                if not row["meal_eligible"]:
+                    meal += "<small>현재 미대상</small>"
                 meal += self.action_form("cancel-meal", person_id, "도시락 수령 취소")
             arrival_message = "—"
             if row["arrived_at"] or row["arrival_status"] != "new":
@@ -485,7 +504,8 @@ class App(BaseHTTPRequestHandler):
                     arrival_message += f'<small>{escape(row["arrival_code"])}</small>'
                 if row["arrived_at"] and provider_for(row["category"], arrival=True) and delivery in ("new", "failed"):
                     arrival_message += self.action_form("send-arrival", person_id, "도착 알림톡 발송")
-            records.append(f"""<tr><td data-label="이름" class="person-name">{escape(row['name'])}<small>{escape(category)}</small></td>
+            records.append(f"""<tr><td data-label="이름" class="person-name">{escape(row['name'])}<small>{escape(category)}</small>
+                  <a class="edit-link" href="/admin/participants/edit?id={person_id}">정보 수정</a></td>
                 <td data-label="휴대전화">{escape(row['phone'])}</td>
                 <td data-label="참가권 번호" class="ticket-code">{escape(row['ticket'])}</td>
                 <td data-label="참가권 알림톡">{ticket_status}{ticket_actions}</td>
@@ -519,12 +539,6 @@ class App(BaseHTTPRequestHandler):
         if blocked:
             missing.append(f"발송 대상 제외 {blocked}명 (구분 및 계정 설정 확인)")
         provider_notice = f"<p class='notice' role='status'>솔라피 연결 대기 <span>{' · '.join(missing)}</span></p>" if missing else ""
-        category_options = '<option value="">구분 선택</option>' + "".join(
-            f'<option value="{value}">{value}</option>' for value in CATEGORIES
-        )
-        meal_options = '<option value="">대상 여부 선택</option>' + "".join(
-            f'<option value="{value}">{value}</option>' for value in MEAL_OPTIONS
-        )
         feedback = f'<p class="notice feedback" role="{"alert" if status >= 400 else "status"}">{escape(notice)}</p>' if notice else ""
         contents = "".join(records) or '<tr><td colspan="7">표시할 참가자가 없습니다.</td></tr>'
         self.render("참가자 관리", f"""
@@ -550,12 +564,7 @@ class App(BaseHTTPRequestHandler):
               <label>이름<input name="name" maxlength="50" required></label>
               <label>휴대전화 번호<input name="phone" type="tel" maxlength="20" placeholder="010-1234-5678" required></label>
             </div>
-            <div class="fields">
-              <div class="select-field"><label for="participant-category">구분</label>
-                <select id="participant-category" name="category" required>{category_options}</select></div>
-              <div class="select-field"><label for="participant-meal">도시락 수령 대상</label>
-                <select id="participant-meal" name="meal_eligible" required>{meal_options}</select></div>
-            </div>
+            {participant_option_fields()}
             <button>한 명 등록</button>
           </form>
           {bulk}
@@ -572,6 +581,46 @@ class App(BaseHTTPRequestHandler):
         <th>참가권 번호</th><th>참가권 알림톡</th><th>참여 확인</th><th>도시락</th><th>도착 완료 알림톡</th>
         </tr></thead><tbody id="live-roster" data-live>{contents}</tbody></table></div>
         </section>""", status, layout="dashboard")
+
+    def participant_edit(self, person_id, form=None):
+        if not re.fullmatch(r"[0-9]{1,18}", person_id):
+            self.respond(400)
+            return
+        with database() as db:
+            person = db.execute("""
+                SELECT id, name, phone, category, meal_eligible FROM applications WHERE id = ?
+            """, (int(person_id),)).fetchone()
+        if person is None:
+            self.render("참가자를 찾을 수 없습니다", '<p><a href="/admin">참가자 명단</a></p>', 404, layout="dashboard")
+            return
+        error = ""
+        category = person["category"] or ""
+        meal = "대상" if person["meal_eligible"] else "미대상"
+        if form is not None:
+            category = form.get("category", [""])[0]
+            meal = form.get("meal_eligible", [""])[0]
+            try:
+                options = participant_options(category, meal)
+            except ValueError as problem:
+                error = str(problem)
+            else:
+                with database() as db:
+                    db.execute("""
+                        UPDATE applications SET category = ?, meal_eligible = ? WHERE id = ?
+                    """, (*options, person["id"]))
+                self.admin_redirect(event="participant-updated")
+                return
+        feedback = f'<p class="notice" role="alert">{escape(error)}</p>' if error else ""
+        self.render("참가자 정보 수정", f"""
+            <form class="participant-edit" action="/admin/participants/edit" method="post">
+              <input type="hidden" name="csrf" value="{csrf}">
+              <input type="hidden" name="id" value="{person['id']}">
+              <div><h2>{escape(person['name'])}</h2><p>{escape(person['phone'])}</p></div>
+              {participant_option_fields(category, meal)}
+              {feedback}
+              <div class="edit-actions"><button>저장</button><a href="/admin">명단으로 돌아가기</a></div>
+            </form>
+        """, 400 if error else 200, layout="dashboard")
 
     def ticket_token(self, path):
         match = re.fullmatch(r"/(?:confirm|arrival)/([A-Za-z0-9_-]{43})", path)
@@ -702,8 +751,13 @@ class App(BaseHTTPRequestHandler):
                     "cancel-arrival": "참여 확인을 취소했습니다.",
                     "cancel-meal": "도시락 수령 확인을 취소했습니다.",
                     "send-arrival": "도착 알림톡을 발송 대기열에 추가했습니다.",
+                    "participant-updated": "참가자 정보를 저장했습니다.",
                 }.get(query.get("event", [""])[0], "")
                 self.show_admin(notice, search=query.get("q", [""])[0][:80].strip().casefold())
+        elif path == "/admin/participants/edit":
+            if self.authenticated():
+                person_id = parse_qs(parsed.query).get("id", [""])[0]
+                self.participant_edit(person_id)
         elif path == "/admin/template.xlsx":
             if self.authenticated():
                 self.respond(200, roster_template(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -773,7 +827,7 @@ class App(BaseHTTPRequestHandler):
             return
         action = path.removeprefix("/admin/")
         on_site = ("ticket-link", "cancel-arrival", "cancel-meal", "send-arrival")
-        if not path.startswith("/admin/") or action not in ("login", "logout", "participants", "import", "send", "send-all", *on_site):
+        if not path.startswith("/admin/") or action not in ("login", "logout", "participants", "participants/edit", "import", "send", "send-all", *on_site):
             self.respond(404)
             return
         if path != "/admin/login" and not self.authenticated():
@@ -812,6 +866,8 @@ class App(BaseHTTPRequestHandler):
                 self.admin_redirect(registered=1)
             else:
                 self.show_admin("같은 이름과 휴대전화 번호로 이미 등록된 참가자입니다.", 409)
+        elif action == "participants/edit":
+            self.participant_edit(form.get("id", [""])[0], form)
         elif action in on_site:
             self.on_site_action(action, form)
         elif path == "/admin/send-all":

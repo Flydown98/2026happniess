@@ -196,12 +196,23 @@ def record_on_site(action, application_id):
                 UPDATE applications SET
                     arrived_at = CURRENT_TIMESTAMP,
                     completed_at = COALESCE(completed_at, CURRENT_TIMESTAMP),
-                    arrival_status = ?
+                    arrival_status = CASE WHEN arrival_status = 'new' AND ? THEN 'queued' ELSE arrival_status END
                 WHERE id = ? AND arrived_at IS NULL
-            """, ("queued" if arrival_provider else "new", application_id)).rowcount
+            """, (arrival_provider is not None, application_id)).rowcount
         elif action == "meal":
             changed = db.execute("""
                 UPDATE applications SET meal_at = CURRENT_TIMESTAMP
+                WHERE id = ? AND arrived_at IS NOT NULL AND meal_at IS NULL
+            """, (application_id,)).rowcount
+        elif action == "cancel-meal":
+            changed = db.execute("""
+                UPDATE applications SET meal_at = NULL
+                WHERE id = ? AND meal_at IS NOT NULL
+            """, (application_id,)).rowcount
+        elif action == "cancel-arrival":
+            changed = db.execute("""
+                UPDATE applications SET arrived_at = NULL, completed_at = NULL,
+                    arrival_status = CASE WHEN arrival_status = 'queued' THEN 'new' ELSE arrival_status END
                 WHERE id = ? AND arrived_at IS NOT NULL AND meal_at IS NULL
             """, (application_id,)).rowcount
         else:
@@ -339,7 +350,11 @@ class App(BaseHTTPRequestHandler):
 
     def action_form(self, route, person_id, label, new_tab=False):
         target = ' target="_blank"' if new_tab else ""
-        button_style = "button-quiet" if route == "ticket-link" else "button-action"
+        button_style = "button-quiet"
+        if route.startswith("cancel-"):
+            button_style = "button-cancel"
+        elif route != "ticket-link":
+            button_style = "button-action"
         return f"""<form action="/admin/{route}" method="post"{target}>
             <input type="hidden" name="csrf" value="{csrf}">
             <input type="hidden" name="id" value="{person_id}"><button class="{button_style}">{label}</button></form>"""
@@ -362,21 +377,22 @@ class App(BaseHTTPRequestHandler):
             if provider and (row["status"] in ("new", "failed") or legacy):
                 button = {"new": "참가권 발송", "failed": "참가권 다시 발송"}.get(row["status"], "확인 링크 발송")
                 ticket_actions += self.action_form("send", person_id, button)
-            arrival = self.action_form("arrive", person_id, "참여 확인")
+            arrival = '<span class="status">확인 전</span>'
+            meal = '<span class="status">미수령</span>'
             if row["arrived_at"]:
                 arrival = f'<span class="status confirmed">참여 확인 완료</span><small>{kst(row["arrived_at"])}</small>'
-            meal = '<span class="status">참여 확인 후 가능</span>'
+                if not row["meal_at"]:
+                    arrival += self.action_form("cancel-arrival", person_id, "참여 확인 취소")
             if row["meal_at"]:
                 meal = f'<span class="status confirmed">수령 완료</span><small>{kst(row["meal_at"])}</small>'
-            elif row["arrived_at"]:
-                meal = self.action_form("meal", person_id, "도시락 수령 확인")
+                meal += self.action_form("cancel-meal", person_id, "도시락 수령 취소")
             arrival_message = "—"
-            if row["arrived_at"]:
+            if row["arrived_at"] or row["arrival_status"] != "new":
                 delivery = row["arrival_status"]
                 arrival_message = f'<span class="status {delivery}">{labels[delivery]}</span>'
                 if row["arrival_code"]:
                     arrival_message += f'<small>{escape(row["arrival_code"])}</small>'
-                if arrival_provider and delivery in ("new", "failed"):
+                if row["arrived_at"] and arrival_provider and delivery in ("new", "failed"):
                     arrival_message += self.action_form("send-arrival", person_id, "도착 알림톡 발송")
             records.append(f"""<tr><td data-label="이름" class="person-name">{escape(row['name'])}</td>
                 <td data-label="휴대전화">{escape(row['phone'])}</td>
@@ -445,39 +461,75 @@ class App(BaseHTTPRequestHandler):
         </tr></thead><tbody id="live-roster" data-live>{contents}</tbody></table></div>
         </section>""", status, layout="dashboard")
 
+    def ticket_token(self, path):
+        match = re.fullmatch(r"/(?:confirm|arrival)/([A-Za-z0-9_-]{43})", path)
+        return match[1] if match else None
+
     def confirmation(self, path):
-        token = path.rsplit("/", 1)[-1]
-        expected = {f"/confirm/{token}", f"/arrival/{token}"}
-        if path not in expected or not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
-            self.render("참가권을 찾을 수 없습니다", "<p>받으신 링크를 다시 확인해 주세요.</p>", 404, layout="ticket")
-            return
+        token = self.ticket_token(path)
         with database() as db:
             row = db.execute("""
                 SELECT name, phone, ticket, arrived_at, meal_at
                 FROM applications WHERE confirmation_token = ?
             """, (token,)).fetchone()
-        if row is None or (path.startswith("/arrival/") and not row["arrived_at"]):
+        if row is None:
             self.render("참가권을 찾을 수 없습니다", "<p>받으신 링크를 다시 확인해 주세요.</p>", 404, layout="ticket")
             return
-        ticket = f"""<dl class="ticket-details">
-            <div><dt>참가자</dt><dd>{escape(row['name'])}님</dd></div>
-            <div><dt>휴대전화 끝 4자리</dt><dd class="ticket-code">{escape(row['phone'][-4:])}</dd></div>
-            <div><dt>참가권 번호</dt><dd class="ticket-code">{escape(row['ticket'])}</dd></div>
-        </dl>"""
-        show_staff = '<div class="show-staff"><strong>담당 선생님께 보여주세요!</strong></div>'
-        if row["arrived_at"]:
-            meal = f"수령 완료 · {kst(row['meal_at'])}" if row["meal_at"] else "미수령"
-            meal_style = "confirmed" if row["meal_at"] else "pending"
-            next_step = "" if row["meal_at"] else show_staff
-            self.render("도착이 완료되었습니다!", f"""
-                {next_step}{ticket}
-                <dl class="ticket-results">
-                  <div><dt>참여 확인</dt><dd>{kst(row['arrived_at'])}</dd></div>
-                  <div><dt>도시락 수령</dt><dd><span class="status {meal_style}">{meal}</span></dd></div>
-                </dl>
-            """, layout="ticket")
-        else:
-            self.render("행사 참가권", f"{show_staff}{ticket}", layout="ticket")
+        arrived = bool(row["arrived_at"])
+        meal_received = bool(row["meal_at"])
+        check_disabled = " disabled" if arrived else ""
+        meal_disabled = " disabled" if not arrived or meal_received else ""
+        check_label = "참여 확인 완료" if arrived else "참여 확인"
+        meal_label = "도시락 수령 완료" if meal_received else "도시락 수령 확인"
+        next_step = "참여 확인을 먼저 눌러 주세요." if not arrived else "도시락을 건넨 뒤 수령 확인을 눌러 주세요."
+        if meal_received:
+            next_step = "참여와 도시락 수령이 모두 확인되었습니다."
+        title = "도착이 완료되었습니다!" if arrived else "행사 참가권"
+        self.render(title, f"""
+            <dl class="ticket-details">
+              <div><dt>참가자</dt><dd>{escape(row['name'])}님</dd></div>
+              <div><dt>휴대전화 끝 4자리</dt><dd class="ticket-code">{escape(row['phone'][-4:])}</dd></div>
+              <div><dt>참가권 번호</dt><dd class="ticket-code">{escape(row['ticket'])}</dd></div>
+            </dl>
+            <form action="{path}" method="post" class="ticket-actions">
+              <input type="hidden" name="proof" value="{signature('onsite:' + token)}">
+              <button name="step" value="arrive"{check_disabled}>{check_label}</button>
+              <button name="step" value="meal"{meal_disabled}>{meal_label}</button>
+            </form>
+            <p class="ticket-next">{next_step}</p>
+            <dl class="ticket-results">
+              <div><dt>참여 확인</dt><dd>{kst(row['arrived_at'])}</dd></div>
+              <div><dt>도시락 수령</dt><dd>{kst(row['meal_at']) if meal_received else '미수령'}</dd></div>
+            </dl>
+        """, layout="ticket")
+
+    def submit_ticket(self, path):
+        token = self.ticket_token(path)
+        if token is None:
+            self.respond(404)
+            return
+        try:
+            form = self.urlencoded_form()
+        except ValueError:
+            self.respond(400)
+            return
+        step = form.get("step", [""])[0]
+        if not step:
+            self.respond(303, headers={"Location": path})
+            return
+        proof = form.get("proof", [""])[0]
+        if step not in ("arrive", "meal") or not hmac.compare_digest(
+            proof.encode(), signature("onsite:" + token).encode()
+        ):
+            self.respond(403)
+            return
+        with database() as db:
+            row = db.execute("SELECT id FROM applications WHERE confirmation_token = ?", (token,)).fetchone()
+        if row is None:
+            self.respond(404)
+            return
+        record_on_site(step, row["id"])
+        self.respond(303, headers={"Location": path})
 
     def on_site_action(self, action, form):
         person_id = form.get("id", [""])[0]
@@ -527,8 +579,8 @@ class App(BaseHTTPRequestHandler):
                 self.show_admin(f"{query['queued'][0]}명을 발송 대기열에 추가했습니다.")
             else:
                 notice = {
-                    "arrive": "참여를 확인했습니다.",
-                    "meal": "도시락 수령을 기록했습니다.",
+                    "cancel-arrival": "참여 확인을 취소했습니다.",
+                    "cancel-meal": "도시락 수령 확인을 취소했습니다.",
                     "send-arrival": "도착 알림톡을 발송 대기열에 추가했습니다.",
                 }.get(query.get("event", [""])[0], "")
                 self.show_admin(notice, search=query.get("q", [""])[0][:80].strip().casefold())
@@ -586,13 +638,18 @@ class App(BaseHTTPRequestHandler):
         inserted = insert_participants(entries)
         self.admin_redirect(imported=inserted, duplicates=duplicates + len(entries) - inserted)
 
+    def urlencoded_form(self):
+        if self.headers.get_content_type() != "application/x-www-form-urlencoded":
+            raise ValueError
+        return parse_qs(self.form_body(4096).decode(), max_num_fields=5)
+
     def do_POST(self):
         path = urlsplit(self.path).path
-        if path.startswith("/confirm/"):
-            self.respond(303, headers={"Location": path})
+        if path.startswith(("/confirm/", "/arrival/")):
+            self.submit_ticket(path)
             return
         action = path.removeprefix("/admin/")
-        on_site = ("ticket-link", "arrive", "meal", "send-arrival")
+        on_site = ("ticket-link", "cancel-arrival", "cancel-meal", "send-arrival")
         if not path.startswith("/admin/") or action not in ("login", "logout", "participants", "import", "send", "send-all", *on_site):
             self.respond(404)
             return
@@ -602,9 +659,7 @@ class App(BaseHTTPRequestHandler):
             self.import_roster()
             return
         try:
-            if self.headers.get_content_type() != "application/x-www-form-urlencoded":
-                raise ValueError
-            form = parse_qs(self.form_body(4096).decode(), max_num_fields=5)
+            form = self.urlencoded_form()
         except (ValueError, UnicodeError):
             self.respond(400)
             return

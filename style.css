@@ -293,13 +293,9 @@ td[colspan] { padding: 2.5rem 1rem; text-align: center; color: var(--muted); }
 @media (prefers-reduced-motion: reduce) {
   button { transition: none; }
 }
-.show-staff {
-  margin-block: 1rem .25rem;
-  padding: .85rem 1rem;
-  border: 1px solid #dcd1ed;
-  border-radius: 11px;
-  background: #f0e9fa;
-  color: #3e2479;
-  font-size: clamp(1rem, 4.2vw, 1.24rem);
-  line-height: 1.45;
-}
+.ticket-card .ticket-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .6rem; }
+.ticket-card .ticket-actions button { justify-content: center; padding-inline: .4rem; word-break: keep-all; }
+.ticket-card button:disabled { background: #eeebf3; color: #5e566e; cursor: default; }
+.ticket-card .ticket-next { font-size: .87rem; }
+.button-cancel { background: #fff; border-color: #e9c7c4; color: #8b382f; }
+.button-cancel:hover { background: #fff0ee; color: #742d27; }

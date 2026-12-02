@@ -293,3 +293,13 @@ td[colspan] { padding: 2.5rem 1rem; text-align: center; color: var(--muted); }
 @media (prefers-reduced-motion: reduce) {
   button { transition: none; }
 }
+.show-staff {
+  margin-block: 1rem .25rem;
+  padding: .85rem 1rem;
+  border: 1px solid #dcd1ed;
+  border-radius: 11px;
+  background: #f0e9fa;
+  color: #3e2479;
+  font-size: clamp(1rem, 4.2vw, 1.24rem);
+  line-height: 1.45;
+}

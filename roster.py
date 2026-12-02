@@ -1,5 +1,6 @@
 import io
 import re
+import unicodedata
 from zipfile import BadZipFile, ZipFile
 
 from openpyxl import Workbook, load_workbook
@@ -11,7 +12,7 @@ MAX_ROWS = 2000
 
 
 def participant(name, phone):
-    name = name.strip() if isinstance(name, str) else ""
+    name = unicodedata.normalize("NFC", name.strip()) if isinstance(name, str) else ""
     if type(phone) is int and 1000000000 <= phone <= 1099999999:
         phone = f"0{phone}"
     phone = re.sub(r"[ -]", "", phone) if isinstance(phone, str) else ""
@@ -50,10 +51,10 @@ def read_roster(data):
                     entry = participant(name.value, phone.value)
                 except ValueError:
                     raise ValueError(f"엑셀 {number}행의 이름 또는 휴대전화 번호를 확인해 주세요.") from None
-                if entry[1] in seen:
+                if entry in seen:
                     duplicates += 1
                     continue
-                seen.add(entry[1])
+                seen.add(entry)
                 participants.append(entry)
         finally:
             workbook.close()

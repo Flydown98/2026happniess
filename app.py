@@ -52,32 +52,49 @@ def database():
         connection.close()
 
 
+APPLICATIONS_SCHEMA = """
+    CREATE TABLE IF NOT EXISTS applications (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        phone TEXT NOT NULL,
+        ticket TEXT NOT NULL UNIQUE,
+        status TEXT NOT NULL DEFAULT 'new',
+        reference TEXT,
+        code TEXT,
+        confirmed_at TEXT,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        confirmation_token TEXT,
+        completed_at TEXT,
+        arrived_at TEXT,
+        meal_at TEXT,
+        arrival_status TEXT NOT NULL DEFAULT 'new',
+        arrival_reference TEXT,
+        arrival_code TEXT,
+        UNIQUE (name, phone)
+    )
+"""
+
+
 def init_database():
     DB.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with database() as db:
-        db.execute("""
-            CREATE TABLE IF NOT EXISTS applications (
-                id INTEGER PRIMARY KEY,
-                name TEXT NOT NULL,
-                phone TEXT NOT NULL UNIQUE,
-                ticket TEXT NOT NULL UNIQUE,
-                status TEXT NOT NULL DEFAULT 'new',
-                reference TEXT,
-                code TEXT,
-                confirmed_at TEXT,
-                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        db.execute("BEGIN IMMEDIATE")
+        db.execute(APPLICATIONS_SCHEMA)
+        phone_is_unique = db.execute("""
+            SELECT 1 FROM pragma_index_list('applications') AS indexes
+            WHERE indexes.[unique] AND (
+                SELECT group_concat(name, ',') FROM pragma_index_info(indexes.name)
+            ) = 'phone'
+        """).fetchone()
+        if phone_is_unique:
+            previous = {row["name"] for row in db.execute("PRAGMA table_info(applications)")}
+            db.execute("ALTER TABLE applications RENAME TO applications_previous")
+            db.execute(APPLICATIONS_SCHEMA)
+            retained = ", ".join(
+                row["name"] for row in db.execute("PRAGMA table_info(applications)") if row["name"] in previous
             )
-        """)
-        columns = {row["name"] for row in db.execute("PRAGMA table_info(applications)")}
-        additions = {
-            "confirmation_token": "TEXT", "completed_at": "TEXT",
-            "arrived_at": "TEXT", "meal_at": "TEXT",
-            "arrival_status": "TEXT NOT NULL DEFAULT 'new'",
-            "arrival_reference": "TEXT", "arrival_code": "TEXT",
-        }
-        for column, kind in additions.items():
-            if column not in columns:
-                db.execute(f"ALTER TABLE applications ADD COLUMN {column} {kind}")
+            db.execute(f"INSERT INTO applications ({retained}) SELECT {retained} FROM applications_previous")
+            db.execute("DROP TABLE applications_previous")
         db.execute("CREATE UNIQUE INDEX IF NOT EXISTS application_confirmation ON applications(confirmation_token)")
         for column in ("status", "arrival_status"):
             db.execute(f"UPDATE applications SET {column} = 'unknown' WHERE {column} = 'sending'")
@@ -87,7 +104,7 @@ def insert_participants(entries):
     with database() as db:
         return db.executemany("""
             INSERT INTO applications (name, phone, ticket) VALUES (?, ?, ?)
-            ON CONFLICT(phone) DO NOTHING
+            ON CONFLICT(name, phone) DO NOTHING
         """, ((name, phone, secrets.token_hex(8).upper()) for name, phone in entries)).rowcount
 
 
@@ -176,8 +193,11 @@ def record_on_site(action, application_id):
     with database() as db:
         if action == "arrive":
             changed = db.execute("""
-                UPDATE applications SET arrived_at = CURRENT_TIMESTAMP, arrival_status = ?
-                WHERE id = ? AND completed_at IS NOT NULL AND arrived_at IS NULL
+                UPDATE applications SET
+                    arrived_at = CURRENT_TIMESTAMP,
+                    completed_at = COALESCE(completed_at, CURRENT_TIMESTAMP),
+                    arrival_status = ?
+                WHERE id = ? AND arrived_at IS NULL
             """, ("queued" if arrival_provider else "new", application_id)).rowcount
         elif action == "meal":
             changed = db.execute("""
@@ -342,16 +362,14 @@ class App(BaseHTTPRequestHandler):
             if provider and (row["status"] in ("new", "failed") or legacy):
                 button = {"new": "참가권 발송", "failed": "참가권 다시 발송"}.get(row["status"], "확인 링크 발송")
                 ticket_actions += self.action_form("send", person_id, button)
-            arrival = "참가 확인 전"
+            arrival = self.action_form("arrive", person_id, "참여 확인")
             if row["arrived_at"]:
-                arrival = f'<span class="status confirmed">도착 완료</span><small>{kst(row["arrived_at"])}</small>'
-            elif row["completed_at"]:
-                arrival = '<span class="status pending">담당자 확인 대기</span>' + self.action_form("arrive", person_id, "현장 도착 확인")
-            meal = "미수령"
+                arrival = f'<span class="status confirmed">참여 확인 완료</span><small>{kst(row["arrived_at"])}</small>'
+            meal = '<span class="status">참여 확인 후 가능</span>'
             if row["meal_at"]:
                 meal = f'<span class="status confirmed">수령 완료</span><small>{kst(row["meal_at"])}</small>'
             elif row["arrived_at"]:
-                meal += self.action_form("meal", person_id, "도시락 수령 처리")
+                meal = self.action_form("meal", person_id, "도시락 수령 확인")
             arrival_message = "—"
             if row["arrived_at"]:
                 delivery = row["arrival_status"]
@@ -364,9 +382,9 @@ class App(BaseHTTPRequestHandler):
                 <td data-label="휴대전화">{escape(row['phone'])}</td>
                 <td data-label="참가권 번호" class="ticket-code">{escape(row['ticket'])}</td>
                 <td data-label="참가권 알림톡">{ticket_status}{ticket_actions}</td>
-                <td data-label="현장 도착">{arrival}</td><td data-label="도시락">{meal}</td>
+                <td data-label="참여 확인">{arrival}</td><td data-label="도시락">{meal}</td>
                 <td data-label="도착 알림톡">{arrival_message}</td></tr>""")
-        waiting = sum(bool(row["completed_at"] and not row["arrived_at"]) for row in rows)
+        waiting = sum(row["arrived_at"] is None for row in rows)
         arrived = sum(bool(row["arrived_at"]) for row in rows)
         meals = sum(bool(row["meal_at"]) for row in rows)
         unsent = sum(row["status"] == "new" for row in rows)
@@ -391,7 +409,7 @@ class App(BaseHTTPRequestHandler):
         self.render("참가자 관리", f"""
         <dl id="live-summary" class="metrics" data-live>
           <div><dt>등록 참가자</dt><dd>{len(rows)}<span>명</span></dd></div>
-          <div><dt>도착 확인 대기</dt><dd>{waiting}<span>명</span></dd></div>
+          <div><dt>참여 확인 대기</dt><dd>{waiting}<span>명</span></dd></div>
           <div><dt>도착 완료</dt><dd>{arrived}<span>명</span></dd></div>
           <div><dt>도시락 수령</dt><dd>{meals}<span>명</span></dd></div>
         </dl>
@@ -423,24 +441,19 @@ class App(BaseHTTPRequestHandler):
           </form>
         </div>
         <div class="table-wrap"><table><thead><tr><th>이름</th><th>휴대전화</th>
-        <th>참가권 번호</th><th>참가권 알림톡</th><th>현장 도착</th><th>도시락</th><th>도착 완료 알림톡</th>
+        <th>참가권 번호</th><th>참가권 알림톡</th><th>참여 확인</th><th>도시락</th><th>도착 완료 알림톡</th>
         </tr></thead><tbody id="live-roster" data-live>{contents}</tbody></table></div>
         </section>""", status, layout="dashboard")
 
-    def confirmation(self, path, complete=False):
+    def confirmation(self, path):
         token = path.rsplit("/", 1)[-1]
         expected = {f"/confirm/{token}", f"/arrival/{token}"}
         if path not in expected or not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
             self.render("참가권을 찾을 수 없습니다", "<p>받으신 링크를 다시 확인해 주세요.</p>", 404, layout="ticket")
             return
         with database() as db:
-            if complete:
-                db.execute("""
-                    UPDATE applications SET completed_at = CURRENT_TIMESTAMP
-                    WHERE confirmation_token = ? AND completed_at IS NULL
-                """, (token,))
             row = db.execute("""
-                SELECT name, ticket, completed_at, arrived_at, meal_at
+                SELECT name, phone, ticket, arrived_at, meal_at
                 FROM applications WHERE confirmation_token = ?
             """, (token,)).fetchone()
         if row is None or (path.startswith("/arrival/") and not row["arrived_at"]):
@@ -448,25 +461,23 @@ class App(BaseHTTPRequestHandler):
             return
         ticket = f"""<dl class="ticket-details">
             <div><dt>참가자</dt><dd>{escape(row['name'])}님</dd></div>
+            <div><dt>휴대전화 끝 4자리</dt><dd class="ticket-code">{escape(row['phone'][-4:])}</dd></div>
             <div><dt>참가권 번호</dt><dd class="ticket-code">{escape(row['ticket'])}</dd></div>
         </dl>"""
+        show_staff = '<div class="show-staff"><strong>담당 선생님께 보여주세요!</strong></div>'
         if row["arrived_at"]:
             meal = f"수령 완료 · {kst(row['meal_at'])}" if row["meal_at"] else "미수령"
             meal_style = "confirmed" if row["meal_at"] else "pending"
+            next_step = "" if row["meal_at"] else show_staff
             self.render("도착이 완료되었습니다!", f"""
-                {ticket}
+                {next_step}{ticket}
                 <dl class="ticket-results">
-                  <div><dt>현장 도착</dt><dd>{kst(row['arrived_at'])}</dd></div>
+                  <div><dt>참여 확인</dt><dd>{kst(row['arrived_at'])}</dd></div>
                   <div><dt>도시락 수령</dt><dd><span class="status {meal_style}">{meal}</span></dd></div>
                 </dl>
             """, layout="ticket")
-        elif row["completed_at"]:
-            self.render("담당자 확인 대기", f"{ticket}<p>참가 확인을 보냈습니다. 현장 담당자에게 참가권을 보여 주세요.</p>", layout="ticket")
         else:
-            self.render("행사 참가권", f"""
-              {ticket}<p>행사장에 도착하면 아래 버튼을 눌러 주세요.</p>
-              <form action="{path}" method="post"><button>참가 확인 <span aria-hidden="true">→</span></button></form>
-            """, layout="ticket")
+            self.render("행사 참가권", f"{show_staff}{ticket}", layout="ticket")
 
     def on_site_action(self, action, form):
         person_id = form.get("id", [""])[0]
@@ -516,7 +527,7 @@ class App(BaseHTTPRequestHandler):
                 self.show_admin(f"{query['queued'][0]}명을 발송 대기열에 추가했습니다.")
             else:
                 notice = {
-                    "arrive": "현장 도착을 확인했습니다.",
+                    "arrive": "참여를 확인했습니다.",
                     "meal": "도시락 수령을 기록했습니다.",
                     "send-arrival": "도착 알림톡을 발송 대기열에 추가했습니다.",
                 }.get(query.get("event", [""])[0], "")
@@ -578,7 +589,7 @@ class App(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urlsplit(self.path).path
         if path.startswith("/confirm/"):
-            self.confirmation(path, complete=True)
+            self.respond(303, headers={"Location": path})
             return
         action = path.removeprefix("/admin/")
         on_site = ("ticket-link", "arrive", "meal", "send-arrival")
@@ -620,7 +631,7 @@ class App(BaseHTTPRequestHandler):
             if insert_participants([entry]):
                 self.admin_redirect(registered=1)
             else:
-                self.show_admin("이미 등록된 휴대전화 번호입니다.", 409)
+                self.show_admin("같은 이름과 휴대전화 번호로 이미 등록된 참가자입니다.", 409)
         elif action in on_site:
             self.on_site_action(action, form)
         elif not provider:

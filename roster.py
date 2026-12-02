@@ -9,7 +9,7 @@ from openpyxl.utils.exceptions import InvalidFileException
 
 LEGACY_HEADERS = ("이름", "휴대전화 번호")
 HEADERS = (*LEGACY_HEADERS, "구분", "도시락 수령 대상")
-CATEGORIES = ("활동지원사", "맞춤형지원사", "근로지원인", "기타")
+CATEGORIES = ("활동지원사", "맞춤형지원사", "근로지원인", "복지관 이용인", "기타")
 MEAL_OPTIONS = {"대상": True, "미대상": False}
 MAX_UPLOAD = 2 * 1024 * 1024
 MAX_ROWS = 2000

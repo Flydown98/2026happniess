@@ -6,3 +6,5 @@
 !docker-entrypoint.sh
 !roster.py
 !requirements.txt
+!live.js
+!night.webp

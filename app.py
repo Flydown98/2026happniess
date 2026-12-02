@@ -1,4 +1,5 @@
 import hmac
+import hashlib
 import logging
 import os
 import re
@@ -222,25 +223,57 @@ class App(BaseHTTPRequestHandler):
             path = "/" + path.split("/")[1] + "/[redacted]"
         self.log_message("%s %s %s", self.command, path, code)
 
-    def render(self, title, content, status=200):
-        header = "행복지킴이의 밤"
-        if urlsplit(self.path).path.startswith("/admin"):
-            header = '<a href="/admin">행복지킴이의 밤 · 관리자</a>'
+    def render(self, title, content, status=200, layout="login"):
+        event = "행복지킴이의 밤"
+        mark = '<span class="brand-mark" aria-hidden="true">✦</span>'
+        if layout == "dashboard":
+            frame = f"""
+                <header class="topbar"><div class="topbar-inner">
+                  <a class="brand" href="/admin">{mark}<span>{event}<small>남양주시장애인복지관</small></span></a>
+                  <form action="/admin/logout" method="post">
+                    <input type="hidden" name="csrf" value="{csrf}">
+                    <button class="button-quiet">로그아웃</button>
+                  </form>
+                </div></header><main class="dashboard-main"><h1>{title}</h1>{content}</main>"""
+        elif layout == "ticket":
+            frame = f"""
+                <main class="ticket-shell">
+                  <div class="brand ticket-brand">{mark}<span>{event}<small>남양주시장애인복지관</small></span></div>
+                  <article class="ticket-card" id="live-ticket" data-live>
+                    <h1>{title}</h1>{content}
+                  </article>
+                </main>"""
+        else:
+            frame = f"""
+                <main class="login-shell">
+                  <section class="login-art" aria-label="{event}">
+                    <div class="brand">{mark}<span>남양주시장애인복지관</span></div>
+                    <p class="event-name">행복지킴이의<br>밤<span>.</span></p>
+                  </section>
+                  <section class="login-panel"><h1>{title}</h1>{content}</section>
+                </main>"""
+        live = layout in ("dashboard", "ticket") and status == 200
+        revision = '"' + hashlib.sha256(frame.encode()).hexdigest()[:24] + '"' if live else ""
+        if live and self.command == "GET" and self.headers.get("If-None-Match") == revision:
+            self.respond(304, headers={"ETag": revision})
+            return
+        script = '<script defer src="/live.js"></script>' if live else ""
+        revision_attribute = f" data-revision='{revision}'" if live else ""
         body = f"""<!doctype html><html lang="ko"><head><meta charset="utf-8">
         <meta name="viewport" content="width=device-width,initial-scale=1">
-        <title>{title} | 행복지킴이의 밤</title><link rel="stylesheet" href="/style.css">
-        </head><body><header>{header}</header>
-        <main><h1>{title}</h1>{content}</main></body></html>""".encode()
-        self.respond(status, body, "text/html; charset=utf-8")
+        <title>{title} | {event}</title><link rel="stylesheet" href="/style.css">{script}
+        </head><body class="{layout}"{revision_attribute}>{frame}</body></html>""".encode()
+        self.respond(status, body, "text/html; charset=utf-8", {"ETag": revision} if live else None)
 
     def respond(self, status, body=b"", content_type="text/plain; charset=utf-8", headers=None):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
+        if status != 304:
+            self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
         for key, value in (headers or {}).items():
             self.send_header(key, value)
         self.end_headers()
@@ -277,8 +310,8 @@ class App(BaseHTTPRequestHandler):
         self.render("관리자 로그인", f"""
         <form action="/admin/login" method="post" class="application">
           <input type="hidden" name="csrf" value="{csrf}">
-          <label>비밀번호<input type="password" name="password" autocomplete="current-password" required autofocus></label>
-          <button>로그인</button>{feedback}
+          <label>비밀번호<input type="password" name="password" placeholder="관리자 비밀번호" autocomplete="current-password" required></label>
+          {feedback}<button>로그인 <span aria-hidden="true">→</span></button>
         </form>""", status)
 
     def admin_redirect(self, **query):
@@ -286,9 +319,10 @@ class App(BaseHTTPRequestHandler):
 
     def action_form(self, route, person_id, label, new_tab=False):
         target = ' target="_blank"' if new_tab else ""
+        button_style = "button-quiet" if route == "ticket-link" else "button-action"
         return f"""<form action="/admin/{route}" method="post"{target}>
             <input type="hidden" name="csrf" value="{csrf}">
-            <input type="hidden" name="id" value="{person_id}"><button>{label}</button></form>"""
+            <input type="hidden" name="id" value="{person_id}"><button class="{button_style}">{label}</button></form>"""
 
     def show_admin(self, notice="", status=200, search=""):
         with database() as db:
@@ -326,9 +360,12 @@ class App(BaseHTTPRequestHandler):
                     arrival_message += f'<small>{escape(row["arrival_code"])}</small>'
                 if arrival_provider and delivery in ("new", "failed"):
                     arrival_message += self.action_form("send-arrival", person_id, "도착 알림톡 발송")
-            records.append(f"""<tr><td>{escape(row['name'])}</td><td>{escape(row['phone'])}</td>
-                <td>{escape(row['ticket'])}</td><td>{ticket_status}
-                {ticket_actions}</td><td>{arrival}</td><td>{meal}</td><td>{arrival_message}</td></tr>""")
+            records.append(f"""<tr><td data-label="이름" class="person-name">{escape(row['name'])}</td>
+                <td data-label="휴대전화">{escape(row['phone'])}</td>
+                <td data-label="참가권 번호" class="ticket-code">{escape(row['ticket'])}</td>
+                <td data-label="참가권 알림톡">{ticket_status}{ticket_actions}</td>
+                <td data-label="현장 도착">{arrival}</td><td data-label="도시락">{meal}</td>
+                <td data-label="도착 알림톡">{arrival_message}</td></tr>""")
         waiting = sum(bool(row["completed_at"] and not row["arrived_at"]) for row in rows)
         arrived = sum(bool(row["arrived_at"]) for row in rows)
         meals = sum(bool(row["meal_at"]) for row in rows)
@@ -338,6 +375,7 @@ class App(BaseHTTPRequestHandler):
             bulk = f"""<form action="/admin/send-all" method="post" class="application">
               <input type="hidden" name="csrf" value="{csrf}">
               <input type="hidden" name="through_id" value="{rows[0]['id']}">
+              <h3>알림톡 일괄 발송</h3>
               <p>발송 전 {unsent}명에게 참가권을 보냅니다.</p>
               <label class="check"><input type="checkbox" name="confirm" value="yes" required> 발송 대상과 템플릿을 확인했습니다.</label>
               <button>{unsent}명에게 일괄 발송</button>
@@ -347,43 +385,53 @@ class App(BaseHTTPRequestHandler):
             missing.append("참가권 알림톡")
         if not arrival_provider:
             missing.append("도착 완료 알림톡")
-        provider_notice = f"<p role='status'>솔라피 설정 대기 · {' · '.join(missing)}</p>" if missing else ""
-        feedback = f'<p role="{"alert" if status >= 400 else "status"}">{escape(notice)}</p>' if notice else ""
+        provider_notice = f"<p class='notice' role='status'>솔라피 연결 대기 <span>{' · '.join(missing)}</span></p>" if missing else ""
+        feedback = f'<p class="notice feedback" role="{"alert" if status >= 400 else "status"}">{escape(notice)}</p>' if notice else ""
         contents = "".join(records) or '<tr><td colspan="7">표시할 참가자가 없습니다.</td></tr>'
         self.render("참가자 관리", f"""
-        <div class="toolbar">
-          <p>전체 {len(rows)}명 · 도착 확인 대기 {waiting}명 · 도착 완료 {arrived}명 · 도시락 수령 {meals}명</p>
-          <form action="/admin/logout" method="post"><input type="hidden" name="csrf" value="{csrf}"><button>로그아웃</button></form>
-        </div>
+        <dl id="live-summary" class="metrics" data-live>
+          <div><dt>등록 참가자</dt><dd>{len(rows)}<span>명</span></dd></div>
+          <div><dt>도착 확인 대기</dt><dd>{waiting}<span>명</span></dd></div>
+          <div><dt>도착 완료</dt><dd>{arrived}<span>명</span></dd></div>
+          <div><dt>도시락 수령</dt><dd>{meals}<span>명</span></dd></div>
+        </dl>
         {feedback}{provider_notice}
-        <div class="forms">
+        <section class="forms" aria-label="참가자 등록과 발송">
           <form action="/admin/import" method="post" enctype="multipart/form-data" class="application">
             <input type="hidden" name="csrf" value="{csrf}">
-            <label>엑셀 명단 파일 <input type="file" name="roster" accept=".xlsx" required></label>
-            <a href="/admin/template.xlsx">엑셀 양식 내려받기</a>
+            <div class="panel-heading"><h3>엑셀 명단 등록</h3><a href="/admin/template.xlsx">양식 내려받기 ↓</a></div>
+            <label>명단 파일 <input type="file" name="roster" accept=".xlsx" required></label>
             <button>엑셀 명단 등록</button>
           </form>
           <form action="/admin/participants" method="post" class="application">
             <input type="hidden" name="csrf" value="{csrf}">
-            <label>이름<input name="name" maxlength="50" required></label>
-            <label>휴대전화 번호<input name="phone" type="tel" maxlength="20" placeholder="010-1234-5678" required></label>
+            <h3>참가자 직접 등록</h3>
+            <div class="fields">
+              <label>이름<input name="name" maxlength="50" required></label>
+              <label>휴대전화 번호<input name="phone" type="tel" maxlength="20" placeholder="010-1234-5678" required></label>
+            </div>
             <button>한 명 등록</button>
           </form>
           {bulk}
+        </section>
+        <section class="roster">
+        <div class="roster-header">
+          <div><h2>참가자 명단</h2><span class="live-indicator">자동 갱신</span></div>
+          <form action="/admin" class="search">
+            <input aria-label="참가자 검색" name="q" type="search" maxlength="80" value="{escape(search)}" placeholder="이름, 전화번호, 참가권 번호">
+            <button class="button-quiet">검색</button>
+          </form>
         </div>
-        <div class="toolbar"><h2>참가자 명단</h2><a href="/admin">전체 명단 새로고침</a></div>
-        <form action="/admin" class="search"><label>참가자 검색
-          <input name="q" type="search" maxlength="80" value="{escape(search)}" placeholder="이름, 휴대전화 번호 또는 참가권 번호">
-        </label><button>검색</button></form>
         <div class="table-wrap"><table><thead><tr><th>이름</th><th>휴대전화</th>
         <th>참가권 번호</th><th>참가권 알림톡</th><th>현장 도착</th><th>도시락</th><th>도착 완료 알림톡</th>
-        </tr></thead><tbody>{contents}</tbody></table></div>""", status)
+        </tr></thead><tbody id="live-roster" data-live>{contents}</tbody></table></div>
+        </section>""", status, layout="dashboard")
 
     def confirmation(self, path, complete=False):
         token = path.rsplit("/", 1)[-1]
         expected = {f"/confirm/{token}", f"/arrival/{token}"}
         if path not in expected or not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
-            self.render("참가권을 찾을 수 없습니다", "<p>받으신 링크를 다시 확인해 주세요.</p>", 404)
+            self.render("참가권을 찾을 수 없습니다", "<p>받으신 링크를 다시 확인해 주세요.</p>", 404, layout="ticket")
             return
         with database() as db:
             if complete:
@@ -396,23 +444,29 @@ class App(BaseHTTPRequestHandler):
                 FROM applications WHERE confirmation_token = ?
             """, (token,)).fetchone()
         if row is None or (path.startswith("/arrival/") and not row["arrived_at"]):
-            self.render("참가권을 찾을 수 없습니다", "<p>받으신 링크를 다시 확인해 주세요.</p>", 404)
+            self.render("참가권을 찾을 수 없습니다", "<p>받으신 링크를 다시 확인해 주세요.</p>", 404, layout="ticket")
             return
-        ticket = f"<p>{escape(row['name'])}님 · 참가권 번호 <strong>{escape(row['ticket'])}</strong></p>"
+        ticket = f"""<dl class="ticket-details">
+            <div><dt>참가자</dt><dd>{escape(row['name'])}님</dd></div>
+            <div><dt>참가권 번호</dt><dd class="ticket-code">{escape(row['ticket'])}</dd></div>
+        </dl>"""
         if row["arrived_at"]:
             meal = f"수령 완료 · {kst(row['meal_at'])}" if row["meal_at"] else "미수령"
+            meal_style = "confirmed" if row["meal_at"] else "pending"
             self.render("도착이 완료되었습니다!", f"""
                 {ticket}
-                <p>현장 도착 확인 {kst(row['arrived_at'])}</p>
-                <p>도시락 수령 여부 <strong>{meal}</strong></p>
-            """)
+                <dl class="ticket-results">
+                  <div><dt>현장 도착</dt><dd>{kst(row['arrived_at'])}</dd></div>
+                  <div><dt>도시락 수령</dt><dd><span class="status {meal_style}">{meal}</span></dd></div>
+                </dl>
+            """, layout="ticket")
         elif row["completed_at"]:
-            self.render("담당자 확인 대기", f"{ticket}<p>참가 확인을 보냈습니다. 현장 담당자에게 참가권을 보여 주세요.</p>")
+            self.render("담당자 확인 대기", f"{ticket}<p>참가 확인을 보냈습니다. 현장 담당자에게 참가권을 보여 주세요.</p>", layout="ticket")
         else:
-            self.render("행복지킴이의 밤 참가권", f"""
+            self.render("행사 참가권", f"""
               {ticket}<p>행사장에 도착하면 아래 버튼을 눌러 주세요.</p>
-              <form action="{path}" method="post"><button>참가 확인</button></form>
-            """)
+              <form action="{path}" method="post"><button>참가 확인 <span aria-hidden="true">→</span></button></form>
+            """, layout="ticket")
 
     def on_site_action(self, action, form):
         person_id = form.get("id", [""])[0]
@@ -471,8 +525,13 @@ class App(BaseHTTPRequestHandler):
             if self.authenticated():
                 self.respond(200, roster_template(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                              {"Content-Disposition": 'attachment; filename="participants.xlsx"'})
-        elif path == "/style.css":
-            self.respond(200, (ROOT / "style.css").read_bytes(), "text/css; charset=utf-8")
+        elif path in ("/style.css", "/live.js", "/night.webp"):
+            mime = {
+                "/style.css": "text/css; charset=utf-8",
+                "/live.js": "text/javascript; charset=utf-8",
+                "/night.webp": "image/webp",
+            }[path]
+            self.respond(200, (ROOT / path[1:]).read_bytes(), mime)
         else:
             self.respond(404)
 

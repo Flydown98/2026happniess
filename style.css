@@ -1,7 +1,7 @@
 :root { color-scheme: light; font-family: system-ui, sans-serif; color: #172c28; background: #f4f7f3; }
 * { box-sizing: border-box; }
 body { margin: 0; }
-header { display: flex; justify-content: space-between; align-items: center; padding: 1.25rem max(1.5rem, calc((100% - 68rem) / 2)); background: #173e36; }
+header { display: flex; justify-content: space-between; align-items: center; padding: 1.25rem max(1.5rem, calc((100% - 68rem) / 2)); background: #173e36; color: white; }
 header a { color: white; font-weight: 700; text-decoration: none; }
 main { max-width: 71rem; margin: 0 auto; padding: 2.5rem 1.5rem; }
 h1 { margin: 0 0 1rem; font-size: clamp(2rem, 5vw, 3rem); letter-spacing: -.05em; }
@@ -27,3 +27,8 @@ th { background: #e4eee6; }
 .check { display: flex; align-items: start; }
 .check input { width: auto; }
 .queued { background: #fff0c9; color: #623f05; }
+.search { display: flex; align-items: end; gap: .75rem; margin-bottom: 1rem; }
+.search label { flex: 1; max-width: 28rem; }
+td small { display: block; margin-top: .5rem; }
+td form { margin-top: .55rem; }
+td button { padding: .45rem .7rem; }

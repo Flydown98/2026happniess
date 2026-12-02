@@ -4,9 +4,13 @@ import unicodedata
 from zipfile import BadZipFile, ZipFile
 
 from openpyxl import Workbook, load_workbook
+from openpyxl.worksheet.datavalidation import DataValidation
 from openpyxl.utils.exceptions import InvalidFileException
 
-HEADERS = ("이름", "휴대전화 번호")
+LEGACY_HEADERS = ("이름", "휴대전화 번호")
+HEADERS = (*LEGACY_HEADERS, "구분", "도시락 수령 대상")
+CATEGORIES = ("활동지원사", "맞춤형지원사", "근로지원인", "기타")
+MEAL_OPTIONS = {"대상": True, "미대상": False}
 MAX_UPLOAD = 2 * 1024 * 1024
 MAX_ROWS = 2000
 
@@ -21,6 +25,14 @@ def participant(name, phone):
     return name, phone
 
 
+def participant_options(category, meal):
+    category = category.strip() if isinstance(category, str) else ""
+    meal = meal.strip() if isinstance(meal, str) else ""
+    if category not in CATEGORIES or meal not in MEAL_OPTIONS:
+        raise ValueError("참가자 구분과 도시락 수령 대상을 선택해 주세요.")
+    return category, MEAL_OPTIONS[meal]
+
+
 def read_roster(data):
     if not data or len(data) > MAX_UPLOAD:
         raise ValueError("2MB 이하의 .xlsx 파일을 올려 주세요.")
@@ -33,36 +45,40 @@ def read_roster(data):
         try:
             sheet = workbook.active
             sheet.reset_dimensions()
-            rows = sheet.iter_rows(min_col=1, max_col=2)
+            rows = sheet.iter_rows(min_col=1, max_col=4)
             header = next(rows, ())
-            if tuple(str(cell.value or "").strip() for cell in header) != HEADERS:
-                raise ValueError("첫 행에 ‘이름’, ‘휴대전화 번호’ 열이 필요합니다. 엑셀 양식을 사용해 주세요.")
+            actual = tuple(str(cell.value or "").strip() for cell in header)
+            legacy = actual == (*LEGACY_HEADERS, "", "")
+            if not legacy and actual != HEADERS:
+                raise ValueError("엑셀 첫 행의 제목이 양식과 다릅니다. 관리자 화면에서 양식을 내려받아 주세요.")
             participants = []
             seen = set()
             duplicates = 0
-            for number, (name, phone) in enumerate(rows, 2):
+            for number, cells in enumerate(rows, 2):
                 if number > MAX_ROWS + 1:
                     raise ValueError(f"파일 한 개에 최대 {MAX_ROWS}명까지 등록할 수 있습니다.")
-                if name.value is None and phone.value is None:
+                if all(cell.value is None for cell in cells):
                     continue
+                name, phone, category, meal = cells
                 try:
-                    if "f" in (name.data_type, phone.data_type):
-                        raise ValueError
-                    entry = participant(name.value, phone.value)
-                except ValueError:
-                    raise ValueError(f"엑셀 {number}행의 이름 또는 휴대전화 번호를 확인해 주세요.") from None
-                if entry in seen:
+                    if any(cell.data_type == "f" for cell in cells):
+                        raise ValueError("수식 대신 값을 입력해 주세요.")
+                    identity = participant(name.value, phone.value)
+                    options = (None, True) if legacy else participant_options(category.value, meal.value)
+                except ValueError as error:
+                    raise ValueError(f"엑셀 {number}행: {error}") from None
+                if identity in seen:
                     duplicates += 1
                     continue
-                seen.add(entry)
-                participants.append(entry)
+                seen.add(identity)
+                participants.append((*identity, *options))
         finally:
             workbook.close()
     except (BadZipFile, InvalidFileException, KeyError, OSError) as error:
         raise ValueError("올바른 .xlsx 파일을 올려 주세요.") from error
     if not participants:
         raise ValueError("등록할 참가자 정보가 없습니다.")
-    return participants, duplicates
+    return participants, duplicates, legacy
 
 
 def roster_template():
@@ -73,6 +89,14 @@ def roster_template():
     sheet.column_dimensions["A"].width = 22
     sheet.column_dimensions["B"].width = 26
     sheet.column_dimensions["B"].number_format = "@"
+    sheet.column_dimensions["C"].width = 22
+    sheet.column_dimensions["D"].width = 22
+    for column, options in (("C", CATEGORIES), ("D", MEAL_OPTIONS)):
+        validation = DataValidation(type="list", formula1='"' + ",".join(options) + '"', showErrorMessage=True)
+        validation.errorTitle = "값 확인"
+        validation.error = "목록에 있는 항목을 선택해 주세요."
+        sheet.add_data_validation(validation)
+        validation.add(f"{column}2:{column}{MAX_ROWS + 1}")
     output = io.BytesIO()
     workbook.save(output)
     workbook.close()

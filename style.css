@@ -299,3 +299,17 @@ td[colspan] { padding: 2.5rem 1rem; text-align: center; color: var(--muted); }
 .ticket-card .ticket-next { font-size: .87rem; }
 .button-cancel { background: #fff; border-color: #e9c7c4; color: #8b382f; }
 .button-cancel:hover { background: #fff0ee; color: #742d27; }
+select {
+  width: 100%;
+  min-width: 0;
+  min-height: 45px;
+  padding: .65rem .8rem;
+  border: 1px solid #d9d4e6;
+  border-radius: 10px;
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
+  font-size: 1rem;
+}
+.ticket-card .ticket-actions.single-step { grid-template-columns: minmax(0, 1fr); }
+.select-field { display: grid; gap: .48rem; min-width: 0; }

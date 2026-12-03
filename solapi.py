@@ -88,6 +88,6 @@ class Solapi:
         code = str(message.get("statusCode") or "")
         if code == "4000":
             return "confirmed", code
-        if message.get("dateReported") or (code.isdigit() and int(code) > 4000):
+        if code == "3109" or message.get("dateReported") or (code.isdigit() and int(code) > 4000):
             return "failed", code
         return None, code

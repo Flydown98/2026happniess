@@ -188,16 +188,51 @@ def insert_participants(entries):
     return import_participants(entries)[0]
 
 
+def ticket_retry_wait_elapsed(row, now):
+    attempt = row["ticket_attempt_at"]
+    return attempt is None or now - attempt >= TICKET_RETRY_SECONDS
+
+
 def ticket_can_send(row, now):
     if row["canceled_at"] or not provider_for(row["category"]):
         return False
     status = row["status"]
     if status == "new" or (status == "confirmed" and row["confirmation_token"] is None):
         return True
-    attempt = row["ticket_attempt_at"]
-    return status in ("failed", "pending", "unknown") and (
-        attempt is None or now - attempt >= TICKET_RETRY_SECONDS
-    )
+    return status in ("failed", "pending", "unknown") and ticket_retry_wait_elapsed(row, now)
+
+
+def lookup_ticket_delivery(row):
+    service = providers.get(row["ticket_account"] or "welfare", {}).get(False)
+    if service is None:
+        raise LookupError("Solapi account is unavailable")
+    return service.status(row["reference"])
+
+
+def mark_ticket_failed(application_id):
+    with database() as db:
+        row = db.execute("SELECT * FROM applications WHERE id = ?", (application_id,)).fetchone()
+    if (row is None or row["canceled_at"] or row["status"] not in ("pending", "unknown")
+            or not ticket_retry_wait_elapsed(row, time.time())):
+        return None
+    status = "failed"
+    code = "솔라피 콘솔에서 실패 확인"
+    if row["reference"]:
+        try:
+            reported, reported_code = lookup_ticket_delivery(row)
+            if reported in ("failed", "confirmed"):
+                status = reported
+                code = reported_code or code
+        except Exception as error:
+            logging.warning("Solapi reconciliation lookup failed (%s)", type(error).__name__)
+    with database() as db:
+        changed = db.execute("""
+            UPDATE applications SET status = ?, code = ?,
+                confirmed_at = CASE WHEN ? = 'confirmed' THEN CURRENT_TIMESTAMP ELSE confirmed_at END
+            WHERE id = ? AND canceled_at IS NULL
+              AND status = ? AND reference IS ? AND ticket_attempt_at IS ?
+        """, (status, code, status, row["id"], row["status"], row["reference"], row["ticket_attempt_at"])).rowcount
+    return status if changed else None
 
 
 def queue_single_ticket(application_id):
@@ -206,11 +241,8 @@ def queue_single_ticket(application_id):
     if row is None or not ticket_can_send(row, time.time()):
         return 0
     if row["status"] in ("pending", "unknown") and row["reference"]:
-        service = providers.get(row["ticket_account"] or "welfare", {}).get(False)
-        if service is None:
-            return 0
         try:
-            status, code = service.status(row["reference"])
+            status, code = lookup_ticket_delivery(row)
         except Exception as error:
             logging.warning("Solapi retry status check failed (%s)", type(error).__name__)
             return 0
@@ -564,10 +596,11 @@ class App(BaseHTTPRequestHandler):
             if separate_activity:
                 funding = row["ticket_account"] or account_for(row["category"])
                 ticket_status += f'<small>{account_labels.get(funding, "구분 등록 필요")}</small>'
+            if not row["canceled_at"] and row["status"] in ("pending", "unknown") and ticket_retry_wait_elapsed(row, now):
+                ticket_status += "<small>솔라피 발송 내역에서 실패를 확인한 건만 정리하세요.</small>"
+                ticket_actions += self.action_form("mark-ticket-failed", person_id, "실패로 정리")
             if ticket_can_send(row, now):
                 button = "확인 링크 발송" if row["status"] == "confirmed" else "참가권 발송"
-                if row["status"] in ("pending", "unknown"):
-                    ticket_status += "<small>수신 미확인 · 먼저 수신 여부를 확인하세요.</small>"
                 ticket_actions += self.action_form("send", person_id, button)
             arrival = '<span class="status">확인 전</span>'
             meal = '<span class="status">미수령</span>' if row["meal_eligible"] else '<span class="status">미대상</span>'
@@ -894,6 +927,12 @@ class App(BaseHTTPRequestHandler):
                 self.respond(404)
                 return
             self.respond(303, headers={"Location": path})
+        elif action == "mark-ticket-failed":
+            result = mark_ticket_failed(int(person_id))
+            if result:
+                self.admin_redirect(event=f"ticket-reconciled-{result}")
+            else:
+                self.show_admin("수신 상태가 이미 바뀌었거나 발송 대기 시간이 지나지 않았습니다.", 409)
         elif record_on_site(action, int(person_id)):
             self.admin_redirect(event=action)
         else:
@@ -933,6 +972,8 @@ class App(BaseHTTPRequestHandler):
                     "cancel-meal": "도시락 수령 확인을 취소했습니다.",
                     "send-arrival": "도착 알림톡을 발송 대기열에 추가했습니다.",
                     "participant-updated": "참가자 정보를 저장했습니다.",
+                    "ticket-reconciled-failed": "발송 실패로 정리했습니다. 다시 보내려면 해당 행의 참가권 발송을 누르세요.",
+                    "ticket-reconciled-confirmed": "솔라피가 수신 성공을 확인해 성공 상태로 반영했습니다.",
                     "ticket-not-queued": "발송 대기열에 추가하지 않았습니다. 수신 상태, 1분 대기 여부 또는 솔라피 연결을 확인해 주세요.",
                 }.get(query.get("event", [""])[0], "")
                 self.show_admin(notice, search=query.get("q", [""])[0][:80].strip().casefold())
@@ -1011,7 +1052,7 @@ class App(BaseHTTPRequestHandler):
             self.submit_ticket(path)
             return
         action = path.removeprefix("/admin/")
-        on_site = ("ticket-link", "cancel-arrival", "cancel-meal", "send-arrival", "withdraw", "restore-participation")
+        on_site = ("ticket-link", "cancel-arrival", "cancel-meal", "send-arrival", "withdraw", "restore-participation", "mark-ticket-failed")
         if not path.startswith("/admin/") or action not in ("login", "logout", "participants", "participants/edit", "import", "send", "send-all", "test-alimtalk", *on_site):
             self.respond(404)
             return

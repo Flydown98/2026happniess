@@ -501,7 +501,7 @@ class App(BaseHTTPRequestHandler):
                   </section>
                   <section class="login-panel"><h1>{title}</h1>{content}</section>
                 </main>"""
-        live = status == 200 and (layout == "ticket" or urlsplit(self.path).path == "/admin")
+        live = status == 200 and (layout == "ticket" or urlsplit(self.path).path in ("/admin", "/admin/participants/detail"))
         revision = '"' + hashlib.sha256(frame.encode()).hexdigest()[:24] + '"' if live else ""
         if live and self.command == "GET" and self.headers.get("If-None-Match") == revision:
             self.respond(304, headers={"ETag": revision})
@@ -577,64 +577,115 @@ class App(BaseHTTPRequestHandler):
             <input type="hidden" name="csrf" value="{csrf}">
             <input type="hidden" name="id" value="{person_id}"><button class="{button_style}">{label}</button></form>"""
 
+    def participant_redirect(self, person_id, **query):
+        location = "/admin/participants/detail?" + urlencode({"id": person_id, **query})
+        self.respond(303, headers={"Location": location})
+
+    def show_participant(self, person_id, notice="", status=200):
+        if not re.fullmatch(r"[0-9]{1,18}", str(person_id)):
+            self.respond(400)
+            return
+        with database() as db:
+            row = db.execute("SELECT * FROM applications WHERE id = ?", (int(person_id),)).fetchone()
+        if row is None:
+            self.render("참가자를 찾을 수 없습니다", '<p><a href="/admin">참가자 명단</a></p>', 404, layout="dashboard")
+            return
+        person_id = row["id"]
+        now = time.time()
+        ticket_actions = self.action_form("ticket-link", person_id, "참가권 열기", new_tab=True)
+        ticket_status = f'<span class="status {row["status"]}">{labels[row["status"]]}</span>'
+        if row["code"]:
+            ticket_status += f'<small>{escape(row["code"])}</small>'
+        if separate_activity:
+            funding = row["ticket_account"] or account_for(row["category"])
+            ticket_status += f'<small>{account_labels.get(funding, "구분 등록 필요")}</small>'
+        if not row["canceled_at"] and row["status"] in ("pending", "unknown") and ticket_retry_wait_elapsed(row, now):
+            ticket_status += "<small>솔라피에서 실패가 확인된 경우에만 정리하세요.</small>"
+            ticket_actions += self.action_form("mark-ticket-failed", person_id, "실패로 정리")
+        if ticket_can_send(row, now):
+            button = "확인 링크 발송" if row["status"] == "confirmed" else "참가권 발송"
+            ticket_actions += self.action_form("send", person_id, button)
+        arrival = '<span class="status">확인 전</span>'
+        meal = '<span class="status">미수령</span>' if row["meal_eligible"] else '<span class="status">미대상</span>'
+        if row["arrived_at"]:
+            arrival = f'<span class="status confirmed">참여 확인 완료</span><small>{kst(row["arrived_at"])}</small>'
+            if not row["meal_at"] and not row["canceled_at"]:
+                arrival += self.action_form("cancel-arrival", person_id, "참여 확인 취소")
+        if row["meal_at"]:
+            meal = f'<span class="status confirmed">수령 완료</span><small>{kst(row["meal_at"])}</small>'
+            if not row["meal_eligible"]:
+                meal += "<small>현재 미대상</small>"
+            if not row["canceled_at"]:
+                meal += self.action_form("cancel-meal", person_id, "도시락 수령 취소")
+        arrival_message = "—"
+        if row["arrived_at"] or row["arrival_status"] != "new":
+            delivery = row["arrival_status"]
+            arrival_message = f'<span class="status {delivery}">{labels[delivery]}</span>'
+            if separate_activity and row["arrival_account"]:
+                arrival_message += f'<small>{account_labels.get(row["arrival_account"], "")}</small>'
+            if row["arrival_code"]:
+                arrival_message += f'<small>{escape(row["arrival_code"])}</small>'
+            if not row["canceled_at"] and row["arrived_at"] and provider_for(row["category"], arrival=True) and delivery in ("new", "failed"):
+                arrival_message += self.action_form("send-arrival", person_id, "도착 알림톡 발송")
+        participation = self.action_form("withdraw", person_id, "참여 취소")
+        if row["canceled_at"]:
+            participation = self.action_form("restore-participation", person_id, "참여 복원")
+            arrival = f'<span class="status failed">참여 취소</span><small>{kst(row["canceled_at"])}</small>'
+        category = row["category"] or "미분류"
+        feedback = f'<p class="notice feedback" role="{"alert" if status >= 400 else "status"}">{escape(notice)}</p>' if notice else ""
+        self.render("참가자 관리", f"""
+          <div class="detail-nav"><a href="/admin">← 참가자 명단</a>
+            <a href="/admin/participants/edit?id={person_id}">정보 수정</a></div>
+          <section class="participant-identity">
+            <h2>{escape(row['name'])}</h2>
+            <p>{escape(category)} · {escape(row['phone'])} · 참가권 <span class="ticket-code">{escape(row['ticket'])}</span></p>
+          </section>
+          {feedback}
+          <div class="detail-grid" id="live-detail" data-live>
+            <section><h3>참가권 알림톡</h3>
+              <div class="detail-status">{ticket_status}</div>
+              <div class="detail-actions">{ticket_actions}</div>
+            </section>
+            <section><h3>참여 확인</h3>
+              <div class="detail-status">{arrival}</div>
+              <div class="detail-actions">{participation}</div>
+            </section>
+            <section><h3>도시락</h3><div class="detail-status">{meal}</div></section>
+            <section><h3>도착 완료 알림톡</h3><div class="detail-status">{arrival_message}</div></section>
+          </div>
+        """, status, layout="dashboard")
+
     def show_admin(self, notice="", status=200, search=""):
         with database() as db:
             rows = db.execute("SELECT * FROM applications ORDER BY id DESC").fetchall()
         records = []
-        now = time.time()
         phone_search = re.sub(r"[ -]", "", search)
         for row in rows:
             category = row["category"] or "미분류"
             details = f"{row['name']} {row['phone']} {row['ticket']} {category}".casefold()
             if search and search not in details and not (phone_search and phone_search in row["phone"]):
                 continue
-            person_id = row["id"]
-            ticket_actions = self.action_form("ticket-link", person_id, "참가권 열기", new_tab=True)
-            ticket_status = f'<span class="status {row["status"]}">{labels[row["status"]]}</span>'
-            if row["code"]:
-                ticket_status += f'<small>{escape(row["code"])}</small>'
-            if separate_activity:
-                funding = row["ticket_account"] or account_for(row["category"])
-                ticket_status += f'<small>{account_labels.get(funding, "구분 등록 필요")}</small>'
-            if not row["canceled_at"] and row["status"] in ("pending", "unknown") and ticket_retry_wait_elapsed(row, now):
-                ticket_status += "<small>솔라피 발송 내역에서 실패를 확인한 건만 정리하세요.</small>"
-                ticket_actions += self.action_form("mark-ticket-failed", person_id, "실패로 정리")
-            if ticket_can_send(row, now):
-                button = "확인 링크 발송" if row["status"] == "confirmed" else "참가권 발송"
-                ticket_actions += self.action_form("send", person_id, button)
-            arrival = '<span class="status">확인 전</span>'
-            meal = '<span class="status">미수령</span>' if row["meal_eligible"] else '<span class="status">미대상</span>'
-            if row["arrived_at"]:
-                arrival = f'<span class="status confirmed">참여 확인 완료</span><small>{kst(row["arrived_at"])}</small>'
-                if not row["meal_at"] and not row["canceled_at"]:
-                    arrival += self.action_form("cancel-arrival", person_id, "참여 확인 취소")
-            if row["meal_at"]:
-                meal = f'<span class="status confirmed">수령 완료</span><small>{kst(row["meal_at"])}</small>'
-                if not row["meal_eligible"]:
-                    meal += "<small>현재 미대상</small>"
-                if not row["canceled_at"]:
-                    meal += self.action_form("cancel-meal", person_id, "도시락 수령 취소")
-            arrival_message = "—"
-            if row["arrived_at"] or row["arrival_status"] != "new":
-                delivery = row["arrival_status"]
-                arrival_message = f'<span class="status {delivery}">{labels[delivery]}</span>'
-                if separate_activity and row["arrival_account"]:
-                    arrival_message += f'<small>{account_labels.get(row["arrival_account"], "")}</small>'
-                if row["arrival_code"]:
-                    arrival_message += f'<small>{escape(row["arrival_code"])}</small>'
-                if not row["canceled_at"] and row["arrived_at"] and provider_for(row["category"], arrival=True) and delivery in ("new", "failed"):
-                    arrival_message += self.action_form("send-arrival", person_id, "도착 알림톡 발송")
-            participation = self.action_form("withdraw", person_id, "참여 취소")
             if row["canceled_at"]:
-                participation = self.action_form("restore-participation", person_id, "참여 복원")
-                arrival = f'<span class="status failed">참여 취소</span><small>{kst(row["canceled_at"])}</small>'
-            records.append(f"""<tr><td data-label="이름" class="person-name">{escape(row['name'])}<small>{escape(category)}</small>
-                  <a class="edit-link" href="/admin/participants/edit?id={person_id}">정보 수정</a></td>
+                arrival = '<span class="status failed">참여 취소</span>'
+            elif row["arrived_at"]:
+                arrival = '<span class="status confirmed">확인 완료</span>'
+            else:
+                arrival = '<span class="status">확인 전</span>'
+            if row["meal_at"]:
+                meal = '<span class="status confirmed">수령 완료</span>'
+            else:
+                meal = '<span class="status">미수령</span>' if row["meal_eligible"] else '<span class="status">미대상</span>'
+            ticket_status = row["status"]
+            arrival_status = row["arrival_status"]
+            arrival_message = f'<span class="status {arrival_status}">{labels[arrival_status]}</span>'
+            if not row["arrived_at"] and arrival_status == "new":
+                arrival_message = "—"
+            records.append(f"""<tr><td data-label="이름" class="person-name">{escape(row['name'])}<small>{escape(category)}</small></td>
                 <td data-label="휴대전화">{escape(row['phone'])}</td>
-                <td data-label="참가권 번호" class="ticket-code">{escape(row['ticket'])}</td>
-                <td data-label="참가권 알림톡">{ticket_status}{ticket_actions}</td>
-                <td data-label="참여 확인">{arrival}{participation}</td><td data-label="도시락">{meal}</td>
-                <td data-label="도착 알림톡">{arrival_message}</td></tr>""")
+                <td data-label="참가권 알림톡"><span class="status {ticket_status}">{labels[ticket_status]}</span></td>
+                <td data-label="참여 확인">{arrival}</td><td data-label="도시락">{meal}</td>
+                <td data-label="도착 알림톡">{arrival_message}</td>
+                <td class="roster-manage"><a href="/admin/participants/detail?id={row['id']}" aria-label="{escape(row['name'])} 관리">관리 <span aria-hidden="true">›</span></a></td></tr>""")
         active_rows = [row for row in rows if row["canceled_at"] is None]
         waiting = sum(row["arrived_at"] is None for row in active_rows)
         arrived = sum(bool(row["arrived_at"]) for row in active_rows)
@@ -705,7 +756,7 @@ class App(BaseHTTPRequestHandler):
           </form>
         </div>
         <div class="table-wrap"><table><thead><tr><th>이름</th><th>휴대전화</th>
-        <th>참가권 번호</th><th>참가권 알림톡</th><th>참여 확인</th><th>도시락</th><th>도착 완료 알림톡</th>
+        <th>참가권 알림톡</th><th>참여 확인</th><th>도시락</th><th>도착 완료 알림톡</th><th>관리</th>
         </tr></thead><tbody id="live-roster" data-live>{contents}</tbody></table></div>
         </section>""", status, layout="dashboard")
 
@@ -820,7 +871,7 @@ class App(BaseHTTPRequestHandler):
                     db.execute("""
                         UPDATE applications SET category = ?, meal_eligible = ? WHERE id = ?
                     """, (*options, person["id"]))
-                self.admin_redirect(event="participant-updated")
+                self.participant_redirect(person["id"], event="participant-updated")
                 return
         feedback = f'<p class="notice" role="alert">{escape(error)}</p>' if error else ""
         self.render("참가자 정보 수정", f"""
@@ -830,7 +881,7 @@ class App(BaseHTTPRequestHandler):
               <div><h2>{escape(person['name'])}</h2><p>{escape(person['phone'])}</p></div>
               {participant_option_fields(category, meal)}
               {feedback}
-              <div class="edit-actions"><button>저장</button><a href="/admin">명단으로 돌아가기</a></div>
+              <div class="edit-actions"><button>저장</button><a href="/admin/participants/detail?id={person['id']}">관리 화면으로 돌아가기</a></div>
             </form>
         """, 400 if error else 200, layout="dashboard")
 
@@ -930,13 +981,13 @@ class App(BaseHTTPRequestHandler):
         elif action == "mark-ticket-failed":
             result = mark_ticket_failed(int(person_id))
             if result:
-                self.admin_redirect(event=f"ticket-reconciled-{result}")
+                self.participant_redirect(person_id, event=f"ticket-reconciled-{result}")
             else:
-                self.show_admin("수신 상태가 이미 바뀌었거나 발송 대기 시간이 지나지 않았습니다.", 409)
+                self.show_participant(person_id, "수신 상태가 이미 바뀌었거나 발송 대기 시간이 지나지 않았습니다.", 409)
         elif record_on_site(action, int(person_id)):
-            self.admin_redirect(event=action)
+            self.participant_redirect(person_id, event=action)
         else:
-            self.show_admin("상태가 이미 바뀌었거나 필요한 이전 단계가 완료되지 않았습니다.", 409)
+            self.show_participant(person_id, "상태가 이미 바뀌었거나 필요한 이전 단계가 완료되지 않았습니다.", 409)
 
     def do_GET(self):
         parsed = urlsplit(self.path)
@@ -965,6 +1016,10 @@ class App(BaseHTTPRequestHandler):
             elif re.fullmatch(r"[0-9]{1,8}", query.get("queued", [""])[0]):
                 self.show_admin(f"{query['queued'][0]}명을 발송 대기열에 추가했습니다.")
             else:
+                self.show_admin(search=query.get("q", [""])[0][:80].strip().casefold())
+        elif path == "/admin/participants/detail":
+            if self.authenticated():
+                query = parse_qs(parsed.query)
                 notice = {
                     "withdraw": "행사 참여를 취소했습니다.",
                     "restore-participation": "행사 참여를 복원했습니다.",
@@ -972,11 +1027,13 @@ class App(BaseHTTPRequestHandler):
                     "cancel-meal": "도시락 수령 확인을 취소했습니다.",
                     "send-arrival": "도착 알림톡을 발송 대기열에 추가했습니다.",
                     "participant-updated": "참가자 정보를 저장했습니다.",
-                    "ticket-reconciled-failed": "발송 실패로 정리했습니다. 다시 보내려면 해당 행의 참가권 발송을 누르세요.",
+                    "ticket-reconciled-failed": "발송 실패로 정리했습니다. 다시 보내려면 이 화면에서 참가권 발송을 누르세요.",
                     "ticket-reconciled-confirmed": "솔라피가 수신 성공을 확인해 성공 상태로 반영했습니다.",
                     "ticket-not-queued": "발송 대기열에 추가하지 않았습니다. 수신 상태, 1분 대기 여부 또는 솔라피 연결을 확인해 주세요.",
                 }.get(query.get("event", [""])[0], "")
-                self.show_admin(notice, search=query.get("q", [""])[0][:80].strip().casefold())
+                if query.get("queued") == ["1"]:
+                    notice = "참가권을 발송 대기열에 추가했습니다."
+                self.show_participant(query.get("id", [""])[0], notice)
         elif path == "/admin/test-alimtalk":
             if self.authenticated():
                 self.test_result(parse_qs(parsed.query))
@@ -1113,9 +1170,9 @@ class App(BaseHTTPRequestHandler):
                 self.respond(400)
                 return
             if queue_tickets(int(application_id)):
-                self.admin_redirect(queued=1)
+                self.participant_redirect(application_id, queued=1)
             else:
-                self.admin_redirect(event="ticket-not-queued")
+                self.participant_redirect(application_id, event="ticket-not-queued")
 
 
 def main():

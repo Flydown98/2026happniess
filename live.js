@@ -16,10 +16,16 @@ async function refresh() {
             const next = page.getElementById(current.id);
             if (!next || current.innerHTML === next.innerHTML) continue;
             const active = document.activeElement;
-            const form = current.contains(active) ? active.form : null;
+            const inside = current.contains(active);
+            const form = inside ? active.form : null;
+            const link = inside && active.matches("a[href]") ? active.getAttribute("href") : null;
             const participant = form?.elements.namedItem("id")?.value;
             current.replaceWith(next);
-            if (form) {
+            if (link) {
+                const replacement = Array.from(next.querySelectorAll("a[href]"))
+                    .find(anchor => anchor.getAttribute("href") === link);
+                replacement?.focus({ preventScroll: true });
+            } else if (form) {
                 for (const replacement of next.querySelectorAll("form")) {
                     if (replacement.getAttribute("action") === form.getAttribute("action") &&
                         replacement.elements.namedItem("id")?.value === participant) {

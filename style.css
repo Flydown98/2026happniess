@@ -328,3 +328,34 @@ select {
 .edit-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; }
 .test-link { margin-block: .7rem; }
 .test-alimtalk-form { display: grid; gap: .85rem; }
+.roster td { vertical-align: middle; padding-block: .52rem; }
+.roster .person-name small { margin-top: .12rem; font-size: .73rem; }
+.roster-manage { text-align: right; }
+.roster-manage a {
+  display: inline-flex;
+  gap: .35rem;
+  align-items: center;
+  padding: .32rem .58rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  white-space: nowrap;
+  font-size: .8rem;
+  font-weight: 750;
+  text-decoration: none;
+}
+.roster-manage a:hover { background: #f1ebfc; }
+.detail-nav { display: flex; flex-wrap: wrap; gap: .8rem 1.25rem; margin-bottom: 1rem; font-size: .9rem; }
+.participant-identity { margin-block: 0 1.2rem; }
+.participant-identity p { margin-top: .4rem; color: var(--muted); }
+.detail-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .85rem; max-width: 70rem; }
+.detail-grid section { min-width: 0; padding: 1.1rem; border: 1px solid var(--line); border-radius: 15px; background: #fff; box-shadow: var(--shadow); }
+.detail-grid h3 { font-size: 1rem; margin-bottom: .7rem; }
+.detail-status small { display: block; margin-top: .4rem; color: var(--muted); }
+.detail-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.detail-actions:not(:empty), .detail-status form { margin-top: .7rem; }
+@media (max-width: 760px) {
+  .roster td { padding: .32rem .4rem; }
+  .roster td:nth-child(3):not([colspan]) { grid-column: auto; }
+  .roster .roster-manage { grid-column: 1 / -1; }
+  .detail-grid { grid-template-columns: 1fr; }
+}

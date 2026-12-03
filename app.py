@@ -75,6 +75,7 @@ def sendable_categories(arrival=False):
 
 session_key = secrets.token_bytes(32)
 SESSION_TTL = 8 * 60 * 60
+TICKET_RETRY_SECONDS = 60
 send_ready = threading.Event()
 csrf = secrets.token_urlsafe(32)
 labels = {
@@ -99,6 +100,8 @@ PARTICIPANT_COLUMNS = {
     "meal_eligible": "INTEGER NOT NULL DEFAULT 1",
     "ticket_account": "TEXT",
     "arrival_account": "TEXT",
+    "canceled_at": "TEXT",
+    "ticket_attempt_at": "INTEGER",
 }
 
 APPLICATIONS_SCHEMA = """
@@ -123,6 +126,8 @@ APPLICATIONS_SCHEMA = """
         meal_eligible INTEGER NOT NULL DEFAULT 1,
         ticket_account TEXT,
         arrival_account TEXT,
+        canceled_at TEXT,
+        ticket_attempt_at INTEGER,
         UNIQUE (name, phone)
     )
 """
@@ -153,6 +158,10 @@ def init_database():
             if column not in existing:
                 db.execute(f"ALTER TABLE applications ADD COLUMN {column} {kind}")
         db.execute("CREATE UNIQUE INDEX IF NOT EXISTS application_confirmation ON applications(confirmation_token)")
+        db.execute("""
+            UPDATE applications SET ticket_attempt_at = unixepoch()
+            WHERE ticket_attempt_at IS NULL AND status IN ('sending', 'pending', 'unknown')
+        """)
         for column in ("status", "arrival_status"):
             db.execute(f"UPDATE applications SET {column} = 'unknown' WHERE {column} = 'sending'")
 
@@ -179,24 +188,66 @@ def insert_participants(entries):
     return import_participants(entries)[0]
 
 
+def ticket_can_send(row, now):
+    if row["canceled_at"] or not provider_for(row["category"]):
+        return False
+    status = row["status"]
+    if status == "new" or (status == "confirmed" and row["confirmation_token"] is None):
+        return True
+    attempt = row["ticket_attempt_at"]
+    return status in ("failed", "pending", "unknown") and (
+        attempt is None or now - attempt >= TICKET_RETRY_SECONDS
+    )
+
+
+def queue_single_ticket(application_id):
+    with database() as db:
+        row = db.execute("SELECT * FROM applications WHERE id = ?", (application_id,)).fetchone()
+    if row is None or not ticket_can_send(row, time.time()):
+        return 0
+    if row["status"] in ("pending", "unknown") and row["reference"]:
+        service = providers.get(row["ticket_account"] or "welfare", {}).get(False)
+        if service is None:
+            return 0
+        try:
+            status, code = service.status(row["reference"])
+        except Exception as error:
+            logging.warning("Solapi retry status check failed (%s)", type(error).__name__)
+            return 0
+        if status == "confirmed":
+            with database() as db:
+                db.execute("""
+                    UPDATE applications
+                    SET status = 'confirmed', code = ?, confirmed_at = CURRENT_TIMESTAMP
+                    WHERE id = ? AND status IN ('pending', 'unknown') AND reference = ?
+                """, (code, row["id"], row["reference"]))
+            return 0
+    with database() as db:
+        count = db.execute("""
+            UPDATE applications SET status = 'queued'
+            WHERE id = ? AND canceled_at IS NULL AND category IS ?
+              AND status = ? AND reference IS ? AND ticket_attempt_at IS ?
+        """, (row["id"], row["category"], row["status"], row["reference"], row["ticket_attempt_at"])).rowcount
+    if count:
+        send_ready.set()
+    return count
+
+
 def queue_tickets(application_id=None, through_id=None):
+    if application_id is not None:
+        return queue_single_ticket(application_id)
     categories = sendable_categories()
     if not categories:
         return 0
     placeholders = ", ".join("?" for _ in categories)
     with database() as db:
-        if application_id is None:
-            count = db.execute(f"""
-                UPDATE applications SET status = 'queued'
-                WHERE status = 'new' AND id <= ? AND COALESCE(category, '') IN ({placeholders})
-            """, (through_id, *categories)).rowcount
-        else:
-            count = db.execute(f"""
-                UPDATE applications SET status = 'queued'
-                WHERE id = ? AND COALESCE(category, '') IN ({placeholders})
-                  AND (status IN ('new', 'failed') OR (status = 'confirmed' AND confirmation_token IS NULL))
-            """, (application_id, *categories)).rowcount
-    send_ready.set()
+        count = db.execute(f"""
+            UPDATE applications SET status = 'queued'
+            WHERE status = 'new' AND canceled_at IS NULL
+              AND id <= ? AND COALESCE(category, '') IN ({placeholders})
+        """, (through_id, *categories)).rowcount
+    if count:
+        send_ready.set()
     return count
 
 
@@ -207,15 +258,16 @@ def issue_next_ticket(arrival=False):
     placeholders = ", ".join("?" for _ in categories)
     prefix = "arrival_" if arrival else ""
     account_column = "arrival_account" if arrival else "ticket_account"
+    attempt = "" if arrival else "ticket_attempt_at = unixepoch(),"
     with database() as db:
         row = db.execute(f"""
             UPDATE applications
-            SET {prefix}status = 'sending',
+            SET {prefix}status = 'sending', {attempt}
                 confirmation_token = COALESCE(confirmation_token, ?),
                 {account_column} = CASE WHEN ? AND category = ? THEN 'activity' ELSE 'welfare' END
             WHERE id = (
                 SELECT id FROM applications
-                WHERE {prefix}status = 'queued' AND COALESCE(category, '') IN ({placeholders})
+                WHERE {prefix}status = 'queued' AND canceled_at IS NULL AND COALESCE(category, '') IN ({placeholders})
                 ORDER BY id LIMIT 1
             )
             RETURNING *
@@ -298,12 +350,28 @@ def record_on_site(action, application_id):
                     arrived_at = CURRENT_TIMESTAMP,
                     completed_at = COALESCE(completed_at, CURRENT_TIMESTAMP),
                     arrival_status = CASE WHEN arrival_status = 'new' AND ? THEN 'queued' ELSE arrival_status END
-                WHERE id = ? AND arrived_at IS NULL
+                WHERE id = ? AND canceled_at IS NULL AND arrived_at IS NULL
             """, (can_send_arrival, application_id)).rowcount
         elif action == "meal":
             changed = db.execute("""
                 UPDATE applications SET meal_at = CURRENT_TIMESTAMP
-                WHERE id = ? AND arrived_at IS NOT NULL AND meal_at IS NULL AND meal_eligible = 1
+                WHERE id = ? AND canceled_at IS NULL AND arrived_at IS NOT NULL AND meal_at IS NULL AND meal_eligible = 1
+            """, (application_id,)).rowcount
+        elif action == "withdraw":
+            changed = db.execute("""
+                UPDATE applications SET canceled_at = CURRENT_TIMESTAMP,
+                    status = CASE
+                        WHEN status != 'queued' THEN status
+                        WHEN ticket_attempt_at IS NULL THEN 'new'
+                        ELSE 'unknown'
+                    END,
+                    arrival_status = CASE WHEN arrival_status = 'queued' THEN 'new' ELSE arrival_status END
+                WHERE id = ? AND canceled_at IS NULL
+            """, (application_id,)).rowcount
+        elif action == "restore-participation":
+            changed = db.execute("""
+                UPDATE applications SET canceled_at = NULL
+                WHERE id = ? AND canceled_at IS NOT NULL
             """, (application_id,)).rowcount
         elif action == "cancel-meal":
             changed = db.execute("""
@@ -321,7 +389,7 @@ def record_on_site(action, application_id):
                 return False
             changed = db.execute("""
                 UPDATE applications SET arrival_status = 'queued'
-                WHERE id = ? AND arrived_at IS NOT NULL AND arrival_status IN ('new', 'failed')
+                WHERE id = ? AND canceled_at IS NULL AND arrived_at IS NOT NULL AND arrival_status IN ('new', 'failed')
             """, (application_id,)).rowcount
     if changed and action in ("arrive", "send-arrival"):
         send_ready.set()
@@ -469,7 +537,7 @@ class App(BaseHTTPRequestHandler):
     def action_form(self, route, person_id, label, new_tab=False):
         target = ' target="_blank"' if new_tab else ""
         button_style = "button-quiet"
-        if route.startswith("cancel-"):
+        if route.startswith("cancel-") or route == "withdraw":
             button_style = "button-cancel"
         elif route != "ticket-link":
             button_style = "button-action"
@@ -481,6 +549,7 @@ class App(BaseHTTPRequestHandler):
         with database() as db:
             rows = db.execute("SELECT * FROM applications ORDER BY id DESC").fetchall()
         records = []
+        now = time.time()
         phone_search = re.sub(r"[ -]", "", search)
         for row in rows:
             category = row["category"] or "미분류"
@@ -495,21 +564,23 @@ class App(BaseHTTPRequestHandler):
             if separate_activity:
                 funding = row["ticket_account"] or account_for(row["category"])
                 ticket_status += f'<small>{account_labels.get(funding, "구분 등록 필요")}</small>'
-            legacy = row["status"] == "confirmed" and row["confirmation_token"] is None
-            if provider_for(row["category"]) and (row["status"] in ("new", "failed") or legacy):
-                button = {"new": "참가권 발송", "failed": "참가권 다시 발송"}.get(row["status"], "확인 링크 발송")
+            if ticket_can_send(row, now):
+                button = "확인 링크 발송" if row["status"] == "confirmed" else "참가권 발송"
+                if row["status"] in ("pending", "unknown"):
+                    ticket_status += "<small>수신 미확인 · 먼저 수신 여부를 확인하세요.</small>"
                 ticket_actions += self.action_form("send", person_id, button)
             arrival = '<span class="status">확인 전</span>'
             meal = '<span class="status">미수령</span>' if row["meal_eligible"] else '<span class="status">미대상</span>'
             if row["arrived_at"]:
                 arrival = f'<span class="status confirmed">참여 확인 완료</span><small>{kst(row["arrived_at"])}</small>'
-                if not row["meal_at"]:
+                if not row["meal_at"] and not row["canceled_at"]:
                     arrival += self.action_form("cancel-arrival", person_id, "참여 확인 취소")
             if row["meal_at"]:
                 meal = f'<span class="status confirmed">수령 완료</span><small>{kst(row["meal_at"])}</small>'
                 if not row["meal_eligible"]:
                     meal += "<small>현재 미대상</small>"
-                meal += self.action_form("cancel-meal", person_id, "도시락 수령 취소")
+                if not row["canceled_at"]:
+                    meal += self.action_form("cancel-meal", person_id, "도시락 수령 취소")
             arrival_message = "—"
             if row["arrived_at"] or row["arrival_status"] != "new":
                 delivery = row["arrival_status"]
@@ -518,19 +589,25 @@ class App(BaseHTTPRequestHandler):
                     arrival_message += f'<small>{account_labels.get(row["arrival_account"], "")}</small>'
                 if row["arrival_code"]:
                     arrival_message += f'<small>{escape(row["arrival_code"])}</small>'
-                if row["arrived_at"] and provider_for(row["category"], arrival=True) and delivery in ("new", "failed"):
+                if not row["canceled_at"] and row["arrived_at"] and provider_for(row["category"], arrival=True) and delivery in ("new", "failed"):
                     arrival_message += self.action_form("send-arrival", person_id, "도착 알림톡 발송")
+            participation = self.action_form("withdraw", person_id, "참여 취소")
+            if row["canceled_at"]:
+                participation = self.action_form("restore-participation", person_id, "참여 복원")
+                arrival = f'<span class="status failed">참여 취소</span><small>{kst(row["canceled_at"])}</small>'
             records.append(f"""<tr><td data-label="이름" class="person-name">{escape(row['name'])}<small>{escape(category)}</small>
                   <a class="edit-link" href="/admin/participants/edit?id={person_id}">정보 수정</a></td>
                 <td data-label="휴대전화">{escape(row['phone'])}</td>
                 <td data-label="참가권 번호" class="ticket-code">{escape(row['ticket'])}</td>
                 <td data-label="참가권 알림톡">{ticket_status}{ticket_actions}</td>
-                <td data-label="참여 확인">{arrival}</td><td data-label="도시락">{meal}</td>
+                <td data-label="참여 확인">{arrival}{participation}</td><td data-label="도시락">{meal}</td>
                 <td data-label="도착 알림톡">{arrival_message}</td></tr>""")
-        waiting = sum(row["arrived_at"] is None for row in rows)
-        arrived = sum(bool(row["arrived_at"]) for row in rows)
-        meals = sum(bool(row["meal_at"]) for row in rows)
-        unsent_rows = [row for row in rows if row["status"] == "new"]
+        active_rows = [row for row in rows if row["canceled_at"] is None]
+        waiting = sum(row["arrived_at"] is None for row in active_rows)
+        arrived = sum(bool(row["arrived_at"]) for row in active_rows)
+        meals = sum(bool(row["meal_at"]) for row in active_rows)
+        canceled = len(rows) - len(active_rows)
+        unsent_rows = [row for row in active_rows if row["status"] == "new"]
         ready = [row for row in unsent_rows if provider_for(row["category"])]
         bulk = ""
         if ready:
@@ -559,7 +636,7 @@ class App(BaseHTTPRequestHandler):
         contents = "".join(records) or '<tr><td colspan="7">표시할 참가자가 없습니다.</td></tr>'
         self.render("참가자 관리", f"""
         <dl id="live-summary" class="metrics" data-live>
-          <div><dt>등록 참가자</dt><dd>{len(rows)}<span>명</span></dd></div>
+          <div><dt>등록 참가자 · 취소 {canceled}명</dt><dd>{len(rows)}<span>명</span></dd></div>
           <div><dt>참여 확인 대기</dt><dd>{waiting}<span>명</span></dd></div>
           <div><dt>도착 완료</dt><dd>{arrived}<span>명</span></dd></div>
           <div><dt>도시락 수령</dt><dd>{meals}<span>명</span></dd></div>
@@ -631,10 +708,10 @@ class App(BaseHTTPRequestHandler):
             self.show_test_alimtalk(str(error), 400)
             return
         with database() as db:
-            row = db.execute("SELECT id FROM applications WHERE name = ? AND phone = ?", (name, phone)).fetchone()
+            row = db.execute("SELECT id FROM applications WHERE name = ? AND phone = ? AND canceled_at IS NULL", (name, phone)).fetchone()
             path = ticket_path(db, row["id"]) if row else None
         if path is None:
-            self.show_test_alimtalk("이 이름과 번호가 명단에 없습니다. 관리자 명단에서 본인을 먼저 등록해 주세요.", 400)
+            self.show_test_alimtalk("이 이름과 번호가 활성 명단에 없습니다. 관리자 명단에서 등록 상태를 확인해 주세요.", 400)
             return
         try:
             status, reference, code = test_provider.send_alimtalk(phone, {
@@ -732,11 +809,14 @@ class App(BaseHTTPRequestHandler):
         token = self.ticket_token(path)
         with database() as db:
             row = db.execute("""
-                SELECT name, phone, ticket, arrived_at, meal_at, meal_eligible
+                SELECT name, phone, ticket, arrived_at, meal_at, meal_eligible, canceled_at
                 FROM applications WHERE confirmation_token = ?
             """, (token,)).fetchone()
         if row is None:
             self.render("참가권을 찾을 수 없습니다", "<p>받으신 링크를 다시 확인해 주세요.</p>", 404, layout="ticket")
+            return
+        if row["canceled_at"]:
+            self.render("참여가 취소되었습니다", "<p>참가 상태에 대해 궁금한 점은 행사 담당자에게 문의해 주세요.</p>", layout="ticket")
             return
         arrived = bool(row["arrived_at"])
         meal_received = bool(row["meal_at"])
@@ -847,10 +927,13 @@ class App(BaseHTTPRequestHandler):
                 self.show_admin(f"{query['queued'][0]}명을 발송 대기열에 추가했습니다.")
             else:
                 notice = {
+                    "withdraw": "행사 참여를 취소했습니다.",
+                    "restore-participation": "행사 참여를 복원했습니다.",
                     "cancel-arrival": "참여 확인을 취소했습니다.",
                     "cancel-meal": "도시락 수령 확인을 취소했습니다.",
                     "send-arrival": "도착 알림톡을 발송 대기열에 추가했습니다.",
                     "participant-updated": "참가자 정보를 저장했습니다.",
+                    "ticket-not-queued": "발송 대기열에 추가하지 않았습니다. 수신 상태, 1분 대기 여부 또는 솔라피 연결을 확인해 주세요.",
                 }.get(query.get("event", [""])[0], "")
                 self.show_admin(notice, search=query.get("q", [""])[0][:80].strip().casefold())
         elif path == "/admin/test-alimtalk":
@@ -928,7 +1011,7 @@ class App(BaseHTTPRequestHandler):
             self.submit_ticket(path)
             return
         action = path.removeprefix("/admin/")
-        on_site = ("ticket-link", "cancel-arrival", "cancel-meal", "send-arrival")
+        on_site = ("ticket-link", "cancel-arrival", "cancel-meal", "send-arrival", "withdraw", "restore-participation")
         if not path.startswith("/admin/") or action not in ("login", "logout", "participants", "participants/edit", "import", "send", "send-all", "test-alimtalk", *on_site):
             self.respond(404)
             return
@@ -988,7 +1071,10 @@ class App(BaseHTTPRequestHandler):
             if not re.fullmatch(r"[0-9]{1,18}", application_id):
                 self.respond(400)
                 return
-            self.admin_redirect(queued=queue_tickets(int(application_id)))
+            if queue_tickets(int(application_id)):
+                self.admin_redirect(queued=1)
+            else:
+                self.admin_redirect(event="ticket-not-queued")
 
 
 def main():

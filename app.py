@@ -33,9 +33,13 @@ activity_category = CATEGORIES[0]
 account_labels = {"welfare": "복지관 계정", "activity": "활동지원사 계정"}
 
 
-def load_solapi(prefix):
+def solapi_credentials(prefix):
     suffixes = ("API_KEY", "API_SECRET", "SENDER", "PFID")
-    values = [os.environ.get(prefix + suffix, "") for suffix in suffixes]
+    return [os.environ.get(prefix + suffix, "") for suffix in suffixes]
+
+
+def load_solapi(prefix):
+    values = solapi_credentials(prefix)
     if not all(values):
         return {}
     return {
@@ -46,6 +50,9 @@ def load_solapi(prefix):
 
 
 providers = {"welfare": load_solapi("SOLAPI_"), "activity": load_solapi("SOLAPI_ACTIVITY_")}
+test_template = os.environ.get("SOLAPI_TEST_TEMPLATE_ID", "")
+test_credentials = solapi_credentials("SOLAPI_")
+test_provider = Solapi(*test_credentials, test_template) if test_template and all(test_credentials) else None
 if separate_activity and os.environ.get("SOLAPI_API_KEY") == os.environ.get("SOLAPI_ACTIVITY_API_KEY"):
     providers["activity"] = {}
 
@@ -549,6 +556,7 @@ class App(BaseHTTPRequestHandler):
           <div><dt>도시락 수령</dt><dd>{meals}<span>명</span></dd></div>
         </dl>
         {feedback}{provider_notice}
+        <p class="test-link"><a href="/admin/test-alimtalk">알림톡 테스트 발송</a></p>
         <section class="forms" aria-label="참가자 등록과 발송">
           <form action="/admin/import" method="post" enctype="multipart/form-data" class="application">
             <input type="hidden" name="csrf" value="{csrf}">
@@ -581,6 +589,85 @@ class App(BaseHTTPRequestHandler):
         <th>참가권 번호</th><th>참가권 알림톡</th><th>참여 확인</th><th>도시락</th><th>도착 완료 알림톡</th>
         </tr></thead><tbody id="live-roster" data-live>{contents}</tbody></table></div>
         </section>""", status, layout="dashboard")
+
+    def show_test_alimtalk(self, notice="", status=200, result_url=""):
+        if test_provider:
+            control = f"""
+              <form action="/admin/test-alimtalk" method="post" class="test-alimtalk-form">
+                <input type="hidden" name="csrf" value="{csrf}">
+                <label>테스트 이름<input name="name" value="발송 테스트" maxlength="50" required></label>
+                <label>본인 휴대전화 번호<input name="phone" type="tel" maxlength="20" placeholder="010-1234-5678" required></label>
+                <div><button>테스트 알림톡 1건 발송</button></div>
+              </form>"""
+        else:
+            control = """<p class="notice">Railway에 복지관 솔라피 인증 정보와
+              <code>SOLAPI_TEST_TEMPLATE_ID</code>를 설정한 뒤 배포해 주세요.</p>"""
+        feedback = f'<p class="notice feedback" role="{"alert" if status >= 400 else "status"}">{escape(notice)}</p>' if notice else ""
+        check = f'<p><a href="{escape(result_url)}">수신 결과 다시 확인</a></p>' if result_url else ""
+        self.render("알림톡 테스트 발송", f"""
+            <section class="participant-edit">
+              <p>복지관 솔라피 계정의 범용 템플릿으로 입력한 번호에 한 건을 보냅니다. 참가자 기록에는 반영되지 않습니다.</p>
+              {feedback}{check}{control}
+              <p><a href="/admin">참가자 명단으로 돌아가기</a></p>
+            </section>
+        """, status, layout="dashboard")
+
+    def test_send(self, form):
+        if test_provider is None:
+            self.show_test_alimtalk(status=503)
+            return
+        try:
+            name, phone = participant(form.get("name", [""])[0], form.get("phone", [""])[0])
+        except ValueError as error:
+            self.show_test_alimtalk(str(error), 400)
+            return
+        try:
+            status, reference, code = test_provider.send_alimtalk(phone, {
+                "#{홍길동}": name,
+                "#{url}": "example.com",
+            })
+        except Exception as error:
+            logging.warning("Test Alimtalk result unknown (%s)", type(error).__name__)
+            status, reference, code = "unknown", None, ""
+        if status == "pending" and reference:
+            query = {"reference": reference, "proof": signature("test-alimtalk:" + reference)}
+        elif status == "failed":
+            query = {"result": "failed", "code": code}
+        else:
+            query = {"result": "unknown"}
+        self.respond(303, headers={"Location": "/admin/test-alimtalk?" + urlencode(query)})
+
+    def test_result(self, query):
+        reference = query.get("reference", [""])[0]
+        proof = query.get("proof", [""])[0]
+        if reference and test_provider:
+            if len(reference) > 160 or not hmac.compare_digest(
+                proof.encode(), signature("test-alimtalk:" + reference).encode()
+            ):
+                self.show_test_alimtalk("이전 테스트 결과를 조회할 수 없습니다.", 400)
+                return
+            result_url = "/admin/test-alimtalk?" + urlencode({"reference": reference, "proof": proof})
+            try:
+                status, code = test_provider.status(reference)
+            except Exception as error:
+                logging.warning("Test Alimtalk status lookup failed (%s)", type(error).__name__)
+                self.show_test_alimtalk("발송 요청은 접수됐지만 지금은 수신 결과를 조회할 수 없습니다.", result_url=result_url)
+                return
+            if status == "confirmed":
+                self.show_test_alimtalk(f"카카오 알림톡 수신 성공 ({code})")
+            elif status == "failed":
+                self.show_test_alimtalk(f"카카오 알림톡 수신 실패 ({code or '응답 코드 없음'})", 400)
+            else:
+                self.show_test_alimtalk("발송 요청 접수 · 카카오 수신 결과 대기 중", result_url=result_url)
+            return
+        result = query.get("result", [""])[0]
+        if result == "failed":
+            code = query.get("code", [""])[0][:40]
+            self.show_test_alimtalk(f"솔라피 발송 요청 실패 ({code or '응답 코드 없음'})", 400)
+        elif result == "unknown":
+            self.show_test_alimtalk("발송 결과를 확인할 수 없습니다. 다시 보내기 전에 솔라피 발송 내역을 확인해 주세요.", 502)
+        else:
+            self.show_test_alimtalk()
 
     def participant_edit(self, person_id, form=None):
         if not re.fullmatch(r"[0-9]{1,18}", person_id):
@@ -754,6 +841,9 @@ class App(BaseHTTPRequestHandler):
                     "participant-updated": "참가자 정보를 저장했습니다.",
                 }.get(query.get("event", [""])[0], "")
                 self.show_admin(notice, search=query.get("q", [""])[0][:80].strip().casefold())
+        elif path == "/admin/test-alimtalk":
+            if self.authenticated():
+                self.test_result(parse_qs(parsed.query))
         elif path == "/admin/participants/edit":
             if self.authenticated():
                 person_id = parse_qs(parsed.query).get("id", [""])[0]
@@ -827,7 +917,7 @@ class App(BaseHTTPRequestHandler):
             return
         action = path.removeprefix("/admin/")
         on_site = ("ticket-link", "cancel-arrival", "cancel-meal", "send-arrival")
-        if not path.startswith("/admin/") or action not in ("login", "logout", "participants", "participants/edit", "import", "send", "send-all", *on_site):
+        if not path.startswith("/admin/") or action not in ("login", "logout", "participants", "participants/edit", "import", "send", "send-all", "test-alimtalk", *on_site):
             self.respond(404)
             return
         if path != "/admin/login" and not self.authenticated():
@@ -866,6 +956,8 @@ class App(BaseHTTPRequestHandler):
                 self.admin_redirect(registered=1)
             else:
                 self.show_admin("같은 이름과 휴대전화 번호로 이미 등록된 참가자입니다.", 409)
+        elif action == "test-alimtalk":
+            self.test_send(form)
         elif action == "participants/edit":
             self.participant_edit(form.get("id", [""])[0], form)
         elif action in on_site:

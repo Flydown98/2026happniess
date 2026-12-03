@@ -32,21 +32,24 @@ class Solapi:
             return json.load(response)
 
     def send(self, application):
+        return self.send_alimtalk(application["phone"], {
+            "#{이름}": application["name"],
+            "#{참가권번호}": application["ticket"],
+            "#{참가토큰}": application["confirmation_token"],
+        })
+
+    def send_alimtalk(self, phone, variables):
         payload = {
             "showMessageList": True,
             "messages": [{
                 "type": "ATA",
                 "from": self.sender,
-                "to": application["phone"],
+                "to": phone,
                 "kakaoOptions": {
                     "pfId": self.channel,
                     "templateId": self.template,
                     "disableSms": True,
-                    "variables": {
-                        "#{이름}": application["name"],
-                        "#{참가권번호}": application["ticket"],
-                        "#{참가토큰}": application["confirmation_token"],
-                    },
+                    "variables": variables,
                 },
             }],
         }

@@ -326,3 +326,5 @@ select {
 }
 .participant-edit p { color: var(--muted); }
 .edit-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; }
+.test-link { margin-block: .7rem; }
+.test-alimtalk-form { display: grid; gap: .85rem; }

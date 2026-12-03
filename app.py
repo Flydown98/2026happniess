@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parent
 DB = Path(os.environ.get("DB_PATH", ROOT / "data" / "applications.sqlite3"))
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
 railway_domain = os.environ.get("RAILWAY_PUBLIC_DOMAIN", "")
+ticket_domain = railway_domain or "2026happniess-production.up.railway.app"
 separate_setting = os.environ.get("SOLAPI_SEPARATE_ACTIVITY", "").strip().lower()
 if separate_setting not in ("", "0", "1", "false", "true"):
     raise ValueError("SOLAPI_SEPARATE_ACTIVITY must be true or false")
@@ -273,6 +274,14 @@ def refresh_results():
                             confirmed_at = CASE WHEN ? AND ? = 'confirmed' THEN CURRENT_TIMESTAMP ELSE confirmed_at END
                         WHERE id = ? AND {prefix}status = 'pending' AND {prefix}reference = ?
                     """, (status, code, not prefix, status, row["id"], row["reference"]))
+
+
+def ticket_path(db, person_id):
+    row = db.execute("""
+        UPDATE applications SET confirmation_token = COALESCE(confirmation_token, ?)
+        WHERE id = ? RETURNING confirmation_token
+    """, (secrets.token_urlsafe(32), person_id)).fetchone()
+    return f"/confirm/{row['confirmation_token']}" if row else None
 
 
 def record_on_site(action, application_id):
@@ -595,7 +604,7 @@ class App(BaseHTTPRequestHandler):
             control = f"""
               <form action="/admin/test-alimtalk" method="post" class="test-alimtalk-form">
                 <input type="hidden" name="csrf" value="{csrf}">
-                <label>테스트 이름<input name="name" value="발송 테스트" maxlength="50" required></label>
+                <label>등록한 이름<input name="name" maxlength="50" required></label>
                 <label>본인 휴대전화 번호<input name="phone" type="tel" maxlength="20" placeholder="010-1234-5678" required></label>
                 <div><button>테스트 알림톡 1건 발송</button></div>
               </form>"""
@@ -606,7 +615,7 @@ class App(BaseHTTPRequestHandler):
         check = f'<p><a href="{escape(result_url)}">수신 결과 다시 확인</a></p>' if result_url else ""
         self.render("알림톡 테스트 발송", f"""
             <section class="participant-edit">
-              <p>복지관 솔라피 계정의 범용 템플릿으로 입력한 번호에 한 건을 보냅니다. 참가자 기록에는 반영되지 않습니다.</p>
+              <p>명단에 등록된 본인 이름과 번호를 입력하세요. 범용 템플릿으로 실제 개인 참가권 링크를 한 건 보냅니다. 행사 알림톡 발송 상태는 그대로 유지됩니다.</p>
               {feedback}{check}{control}
               <p><a href="/admin">참가자 명단으로 돌아가기</a></p>
             </section>
@@ -621,10 +630,16 @@ class App(BaseHTTPRequestHandler):
         except ValueError as error:
             self.show_test_alimtalk(str(error), 400)
             return
+        with database() as db:
+            row = db.execute("SELECT id FROM applications WHERE name = ? AND phone = ?", (name, phone)).fetchone()
+            path = ticket_path(db, row["id"]) if row else None
+        if path is None:
+            self.show_test_alimtalk("이 이름과 번호가 명단에 없습니다. 관리자 명단에서 본인을 먼저 등록해 주세요.", 400)
+            return
         try:
             status, reference, code = test_provider.send_alimtalk(phone, {
                 "#{홍길동}": name,
-                "#{url}": "example.com",
+                "#{url}": ticket_domain + path,
             })
         except Exception as error:
             logging.warning("Test Alimtalk result unknown (%s)", type(error).__name__)
@@ -794,14 +809,11 @@ class App(BaseHTTPRequestHandler):
             return
         if action == "ticket-link":
             with database() as db:
-                row = db.execute("""
-                    UPDATE applications SET confirmation_token = COALESCE(confirmation_token, ?)
-                    WHERE id = ? RETURNING confirmation_token
-                """, (secrets.token_urlsafe(32), int(person_id))).fetchone()
-            if row is None:
+                path = ticket_path(db, int(person_id))
+            if path is None:
                 self.respond(404)
                 return
-            self.respond(303, headers={"Location": f"/confirm/{row['confirmation_token']}"})
+            self.respond(303, headers={"Location": path})
         elif record_on_site(action, int(person_id)):
             self.admin_redirect(event=action)
         else:

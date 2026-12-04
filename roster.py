@@ -101,3 +101,53 @@ def roster_template():
     workbook.save(output)
     workbook.close()
     return output.getvalue()
+
+
+def attendance_status(row):
+    if row["canceled_at"]:
+        return "참여 취소"
+    return "참석" if row["arrived_at"] else "미참석"
+
+
+def roster_report(rows, now):
+    from datetime import datetime, timezone
+    from openpyxl.styles import Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    def local_time(value):
+        if value:
+            utc = datetime.fromisoformat(value).replace(tzinfo=timezone.utc)
+            return utc.astimezone(now.tzinfo).replace(tzinfo=None)
+
+    workbook = Workbook()
+    summary = workbook.active
+    summary.title = "접수 현황"
+    sheet = workbook.create_sheet("전체 명단")
+    sheet.append(("이름", "휴대전화 번호", "구분", "명단 등록 시각", "참석 상태", "현장 참석 확인 시각",
+                  "도시락 대상", "도시락 수령", "도시락 수령 시각", "참여 취소 시각", "참가권 번호"))
+    counts = dict.fromkeys(("참석", "미참석", "참여 취소"), 0)
+    for number, row in enumerate(rows, 2):
+        state = attendance_status(row)
+        counts[state] += 1
+        sheet.append((row["name"], row["phone"], row["category"] or "미분류", local_time(row["created_at"]),
+                      state, local_time(row["arrived_at"]), "대상" if row["meal_eligible"] else "미대상",
+                      "수령" if row["meal_at"] else ("미수령" if row["meal_eligible"] else "미대상"),
+                      local_time(row["meal_at"]), local_time(row["canceled_at"]), row["ticket"]))
+        sheet.cell(number, 1).data_type = "s"
+    summary.append(("집계 항목", "결과"))
+    summary.append(("다운로드 시각 (한국시간)", now.replace(tzinfo=None)))
+    summary.append(("전체 등록 인원 (참여 취소 포함)", len(rows)))
+    for label, count in counts.items():
+        summary.append((label, count))
+    sheet.auto_filter.ref = sheet.dimensions
+    for page, widths in ((summary, (36, 25)), (sheet, (22, 19, 20, 24, 15, 24, 16, 16, 24, 24, 23))):
+        page.freeze_panes = "A2"
+        for index, width in enumerate(widths, 1):
+            page.column_dimensions[get_column_letter(index)].width = width
+            header = page.cell(1, index)
+            header.font = Font(bold=True, color="FFFFFF")
+            header.fill = PatternFill("solid", fgColor="443078")
+    output = io.BytesIO()
+    workbook.save(output)
+    workbook.close()
+    return output.getvalue()

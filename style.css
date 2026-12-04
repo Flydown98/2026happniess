@@ -355,3 +355,9 @@ select {
 @media (max-width: 760px) {
   .roster td { padding: .32rem .4rem; }
 }
+
+.report-link { font-weight: 700; }
+.roster-tools { padding: 0 1.15rem 1rem; }
+.roster-filter { display: flex; align-items: end; gap: .65rem; flex-wrap: wrap; }
+.roster-filter input { width: min(100%, 22rem); }
+.roster-filter a { align-self: center; }

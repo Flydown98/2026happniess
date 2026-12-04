@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from roster import CATEGORIES, MAX_UPLOAD, MEAL_OPTIONS, participant, participant_options, read_roster, roster_template
+from roster import CATEGORIES, MAX_UPLOAD, MEAL_OPTIONS, participant, participant_options, read_roster, roster_report, roster_template, attendance_status
 from solapi import Solapi
 
 KST = timezone(timedelta(hours=9))
@@ -106,7 +106,7 @@ PARTICIPANT_COLUMNS = {
 
 APPLICATIONS_SCHEMA = """
     CREATE TABLE IF NOT EXISTS applications (
-        id INTEGER PRIMARY KEY,
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
         name TEXT NOT NULL,
         phone TEXT NOT NULL,
         ticket TEXT NOT NULL UNIQUE,
@@ -144,7 +144,8 @@ def init_database():
                 SELECT group_concat(name, ',') FROM pragma_index_info(indexes.name)
             ) = 'phone'
         """).fetchone()
-        if phone_is_unique:
+        schema = db.execute("SELECT sql FROM sqlite_master WHERE name = 'applications'").fetchone()[0]
+        if phone_is_unique or "AUTOINCREMENT" not in schema.upper():
             previous = {row["name"] for row in db.execute("PRAGMA table_info(applications)")}
             db.execute("ALTER TABLE applications RENAME TO applications_previous")
             db.execute(APPLICATIONS_SCHEMA)
@@ -680,15 +681,17 @@ class App(BaseHTTPRequestHandler):
             </section>
         """, status, layout="dashboard")
 
-    def show_admin(self, notice="", status=200, search=""):
+    def show_admin(self, notice="", status=200, search="", attendance=""):
         with database() as db:
             rows = db.execute("SELECT * FROM applications ORDER BY id DESC").fetchall()
         records = []
         for row in self.matching_participants(rows, search):
+            if attendance and attendance_status(row) != attendance:
+                continue
             category = row["category"] or "미분류"
             person_id = row["id"]
             ticket = self.action_form("ticket-link", person_id, "참가권 열기", new_tab=True)
-            arrival = '<span class="status">확인 전</span>'
+            arrival = '<span class="status">미참석 (확인 전)</span>'
             meal = '<span class="status">미수령</span>' if row["meal_eligible"] else '<span class="status">미대상</span>'
             if row["arrived_at"]:
                 arrival = f'<span class="status confirmed">참여 확인 완료</span><small>{kst(row["arrived_at"])}</small>'
@@ -706,7 +709,8 @@ class App(BaseHTTPRequestHandler):
                 arrival = f'<span class="status failed">참여 취소</span><small>{kst(row["canceled_at"])}</small>'
             records.append(f"""<tr>
                 <td data-label="이름" class="person-name">{escape(row['name'])}<small>{escape(category)}</small>
-                  <a class="edit-link" href="/admin/participants/edit?id={person_id}">정보 수정</a></td>
+                  <a class="edit-link" href="/admin/participants/edit?id={person_id}">정보 수정</a>
+                  <a class="edit-link" href="/admin/participants/delete?id={person_id}">명단 삭제</a></td>
                 <td data-label="휴대전화">{escape(row['phone'])}</td>
                 <td data-label="참가권"><span class="ticket-code">{escape(row['ticket'])}</span>{ticket}</td>
                 <td data-label="참여 확인">{arrival}{participation}</td>
@@ -717,19 +721,22 @@ class App(BaseHTTPRequestHandler):
         meals = sum(bool(row["meal_at"]) for row in active_rows)
         canceled = len(rows) - len(active_rows)
         feedback = f'<p class="notice feedback" role="{"alert" if status >= 400 else "status"}">{escape(notice)}</p>' if notice else ""
-        contents = "".join(records) or '<tr><td colspan="5">표시할 참가자가 없습니다.</td></tr>'
+        empty = "조회 조건에 맞는 참가자가 없습니다." if search or attendance else "위에서 엑셀 명단을 올리거나 한 명을 직접 등록하세요."
+        contents = "".join(records) or f'<tr><td colspan="5">{empty}</td></tr>'
+        options = ''.join(f'<option{" selected" if attendance == label else ""}>{label}</option>'
+                          for label in ("참석", "미참석", "참여 취소"))
         self.render("참가자 관리", f"""
         <dl id="live-summary" class="metrics" data-live>
-          <div><dt>등록 참가자 · 취소 {canceled}명</dt><dd>{len(rows)}<span>명</span></dd></div>
-          <div><dt>참여 확인 대기</dt><dd>{waiting}<span>명</span></dd></div>
-          <div><dt>도착 완료</dt><dd>{arrived}<span>명</span></dd></div>
+          <div><dt>전체 등록 · 취소 {canceled}명 포함</dt><dd>{len(rows)}<span>명</span></dd></div>
+          <div><dt>미참석 (확인 전)</dt><dd>{waiting}<span>명</span></dd></div>
+          <div><dt>참석 확인 완료</dt><dd>{arrived}<span>명</span></dd></div>
           <div><dt>도시락 수령</dt><dd>{meals}<span>명</span></dd></div>
         </dl>
         {feedback}
         <section class="forms" aria-label="참가자 등록">
           <form action="/admin/import" method="post" enctype="multipart/form-data" class="application">
             <input type="hidden" name="csrf" value="{csrf}">
-            <div class="panel-heading"><h3>엑셀 명단 등록</h3><a href="/admin/template.xlsx">양식 내려받기 ↓</a></div>
+            <div class="panel-heading"><h3>엑셀 명단 등록</h3><a href="/admin/template.xlsx">등록용 빈 양식 ↓</a></div>
             <label>명단 파일 <input type="file" name="roster" accept=".xlsx" required></label>
             <label class="check"><input type="checkbox" name="update_existing" value="yes"> 기존 참가자의 구분·도시락 대상 업데이트</label>
             <button>엑셀 명단 등록</button>
@@ -748,9 +755,13 @@ class App(BaseHTTPRequestHandler):
         <section class="roster">
         <div class="roster-header">
           <div><h2>참가자 명단</h2><span class="live-indicator">자동 갱신</span></div>
-          <form action="/admin" class="search">
+          <a class="report-link" href="/admin/roster.xlsx">전체 명단 엑셀 다운로드</a>
+        </div>
+        <div class="roster-tools">
+          <form action="/admin" class="roster-filter">
+            <label>참석 상태<select name="attendance"><option value="">전체</option>{options}</select></label>
             <input aria-label="참가자 검색" name="q" type="search" maxlength="80" value="{escape(search)}" placeholder="이름, 전화번호, 구분 또는 참가권 번호">
-            <button class="button-quiet">검색</button>
+            <button class="button-quiet">조회</button><a href="/admin">전체 보기</a>
           </form>
         </div>
         <div class="table-wrap"><table><thead><tr><th>이름</th><th>휴대전화</th>
@@ -882,6 +893,33 @@ class App(BaseHTTPRequestHandler):
               <div class="edit-actions"><button>저장</button><a href="/admin">참가자 명단으로 돌아가기</a></div>
             </form>
         """, 400 if error else 200, layout="dashboard")
+
+    def delete_participant(self, person_id, form=None):
+        if not re.fullmatch(r"[0-9]{1,18}", person_id):
+            self.respond(400)
+            return
+        with database() as db:
+            person = db.execute("SELECT name, phone, ticket FROM applications WHERE id = ?", (person_id,)).fetchone()
+            if person is None:
+                self.render("이미 명단에서 삭제된 참가자입니다", '<a href="/admin">명단으로 돌아가기</a>', 404, layout="dashboard")
+                return
+            if form is not None:
+                if form.get("ticket") != [person["ticket"]]:
+                    self.respond(400)
+                    return
+                db.execute("DELETE FROM applications WHERE id = ? AND ticket = ?", (person_id, person["ticket"]))
+        if form is not None:
+            self.admin_redirect(event="deleted")
+            return
+        self.render("참가자를 영구 삭제할까요?", f"""
+          <form class="participant-edit" method="post" action="/admin/participants/delete">
+            <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="id" value="{person_id}">
+            <input type="hidden" name="ticket" value="{escape(person['ticket'])}">
+            <h2>{escape(person['name'])}</h2><strong>{escape(person['phone'])}</strong>
+            <p>이 참가자의 등록·참석·도시락 기록이 삭제되고 참가권 링크도 만료됩니다. 삭제한 기록은 복원할 수 없습니다.</p>
+            <p>불참 기록을 남기려면 명단에서 ‘참여 취소’를 선택하세요.</p>
+            <div class="edit-actions"><a href="/admin">명단으로 돌아가기</a><button class="button-cancel">영구 삭제</button></div>
+          </form>""", layout="dashboard")
 
     def ticket_token(self, path):
         match = re.fullmatch(r"/(?:confirm|arrival)/([A-Za-z0-9_-]{43})", path)
@@ -1017,10 +1055,12 @@ class App(BaseHTTPRequestHandler):
                     "restore-participation": "행사 참여를 복원했습니다.",
                     "cancel-arrival": "참여 확인을 취소했습니다.",
                     "cancel-meal": "도시락 수령 확인을 취소했습니다.",
+                    "deleted": "명단에서 참가자를 영구 삭제했습니다.",
                     "participant-updated": "참가자 정보를 저장했습니다.",
                     "state-changed": "상태가 이미 바뀌었거나 이전 단계가 완료되지 않았습니다.",
                 }.get(query.get("event", [""])[0], "")
-                self.show_admin(notice, search=query.get("q", [""])[0][:80].strip().casefold())
+                self.show_admin(notice, search=query.get("q", [""])[0][:80].strip().casefold(),
+                                attendance=query.get("attendance", [""])[0])
         elif path == "/admin/messages":
             if self.authenticated():
                 query = parse_qs(parsed.query)
@@ -1046,6 +1086,17 @@ class App(BaseHTTPRequestHandler):
             if self.authenticated():
                 person_id = parse_qs(parsed.query).get("id", [""])[0]
                 self.participant_edit(person_id)
+        elif path == "/admin/participants/delete":
+            if self.authenticated():
+                self.delete_participant(parse_qs(parsed.query).get("id", [""])[0])
+        elif path == "/admin/roster.xlsx":
+            if self.authenticated():
+                with database() as db:
+                    rows = db.execute("SELECT * FROM applications ORDER BY created_at, id").fetchall()
+                    now = datetime.now(KST)
+                filename = now.strftime("event-roster-%Y%m%d-%H%M.xlsx")
+                self.respond(200, roster_report(rows, now), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                             {"Content-Disposition": f'attachment; filename="{filename}"'})
         elif path == "/admin/template.xlsx":
             if self.authenticated():
                 self.respond(200, roster_template(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -1115,7 +1166,7 @@ class App(BaseHTTPRequestHandler):
             return
         action = path.removeprefix("/admin/")
         on_site = ("ticket-link", "cancel-arrival", "cancel-meal", "send-arrival", "withdraw", "restore-participation", "mark-ticket-failed")
-        if not path.startswith("/admin/") or action not in ("login", "logout", "participants", "participants/edit", "import", "send", "send-all", "test-alimtalk", *on_site):
+        if not path.startswith("/admin/") or action not in ("login", "logout", "participants", "participants/edit", "participants/delete", "import", "send", "send-all", "test-alimtalk", *on_site):
             self.respond(404)
             return
         if path != "/admin/login" and not self.authenticated():
@@ -1156,6 +1207,8 @@ class App(BaseHTTPRequestHandler):
                 self.show_admin("같은 이름과 휴대전화 번호로 이미 등록된 참가자입니다.", 409)
         elif action == "test-alimtalk":
             self.test_send(form)
+        elif action == "participants/delete":
+            self.delete_participant(form.get("id", [""])[0], form)
         elif action == "participants/edit":
             self.participant_edit(form.get("id", [""])[0], form)
         elif action in on_site:

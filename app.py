@@ -521,8 +521,9 @@ class App(BaseHTTPRequestHandler):
             frame = f"""
                 <main class="login-shell">
                   <section class="login-art" aria-label="{event}">
-                    <div class="brand">{mark}<span>남양주시장애인복지관</span></div>
-                    <p class="event-name">행복지킴이의<br>밤<span>.</span></p>
+                    <p class="event-year">2026</p>
+                    <p class="event-name">{event}</p>
+                    <p class="event-host">남양주시장애인복지관</p>
                   </section>
                   <section class="login-panel"><h1>{title}</h1>{content}</section>
                 </main>"""

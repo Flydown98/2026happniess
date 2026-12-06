@@ -200,7 +200,8 @@ def ticket_can_send(row, now):
     status = row["status"]
     if status == "new" or (status == "confirmed" and row["confirmation_token"] is None):
         return True
-    return status in ("failed", "pending", "unknown") and ticket_retry_wait_elapsed(row, now)
+    can_check_result = status in ("pending", "unknown") and bool(row["reference"])
+    return (status == "failed" or can_check_result) and ticket_retry_wait_elapsed(row, now)
 
 
 def lookup_ticket_delivery(row):
@@ -255,6 +256,8 @@ def queue_single_ticket(application_id):
                     WHERE id = ? AND status IN ('pending', 'unknown') AND reference = ?
                 """, (code, row["id"], row["reference"]))
             return 0
+        if status != "failed":
+            return 0
     with database() as db:
         count = db.execute("""
             UPDATE applications SET status = 'queued'
@@ -266,7 +269,12 @@ def queue_single_ticket(application_id):
     return count
 
 
-def queue_tickets(application_id=None, through_id=None):
+def bulk_snapshot(rows):
+    recipients = sorted((row["id"], account_for(row["category"])) for row in rows)
+    return signature("bulk:" + repr(recipients))
+
+
+def queue_tickets(application_id=None, through_id=None, expected=None):
     if application_id is not None:
         return queue_single_ticket(application_id)
     categories = sendable_categories()
@@ -274,6 +282,14 @@ def queue_tickets(application_id=None, through_id=None):
         return 0
     placeholders = ", ".join("?" for _ in categories)
     with database() as db:
+        if expected is not None:
+            db.execute("BEGIN IMMEDIATE")
+            ready = db.execute(f"""
+                SELECT id, category FROM applications WHERE status = 'new' AND canceled_at IS NULL
+                AND COALESCE(category, '') IN ({placeholders})
+            """, categories).fetchall()
+            if not hmac.compare_digest(expected.encode(), bulk_snapshot(ready).encode()):
+                return None
         count = db.execute(f"""
             UPDATE applications SET status = 'queued'
             WHERE status = 'new' AND canceled_at IS NULL
@@ -295,7 +311,7 @@ def issue_next_ticket(arrival=False):
     with database() as db:
         row = db.execute(f"""
             UPDATE applications
-            SET {prefix}status = 'sending', {attempt}
+            SET {prefix}status = 'sending', {prefix}reference = NULL, {prefix}code = NULL, {attempt}
                 confirmation_token = COALESCE(confirmation_token, ?),
                 {account_column} = CASE WHEN ? AND category = ? THEN 'activity' ELSE 'welfare' END
             WHERE id = (
@@ -516,6 +532,8 @@ class App(BaseHTTPRequestHandler):
             self.respond(304, headers={"ETag": revision})
             return
         script = '<script defer src="/live.js"></script>' if live else ""
+        if live:
+            frame += '<p id="connection-note" role="status" hidden></p>'
         revision_attribute = f" data-revision='{revision}'" if live else ""
         body = f"""<!doctype html><html lang="ko"><head><meta charset="utf-8">
         <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -615,6 +633,8 @@ class App(BaseHTTPRequestHandler):
                 ticket_actions += self.action_form("mark-ticket-failed", person_id, "실패로 정리")
             if ticket_can_send(row, now):
                 button = "확인 링크 발송" if row["status"] == "confirmed" else "참가권 발송"
+                if row["status"] in ("pending", "unknown") and row["reference"]:
+                    button = "결과 확인 후 실패 시 재발송"
                 ticket_actions += self.action_form("send", person_id, button)
             arrival_message = "—"
             if row["arrived_at"] or row["arrival_status"] != "new":
@@ -646,7 +666,8 @@ class App(BaseHTTPRequestHandler):
             bulk = f"""<form action="/admin/send-all" method="post" class="application">
               <input type="hidden" name="csrf" value="{csrf}">
               <input type="hidden" name="through_id" value="{rows[0]['id']}">
-              <h3>알림톡 일괄 발송</h3>
+              <input type="hidden" name="snapshot" value="{bulk_snapshot(ready)}">
+              <h3>알림톡 일괄 발송</h3><p>전체 명단에서 아직 발송하지 않은 대상에게 보냅니다.</p>
               {funding}
               <label class="check"><input type="checkbox" name="confirm" value="yes" required> 발송 대상과 템플릿을 확인했습니다.</label>
               <button>{len(ready)}명에게 일괄 발송</button>
@@ -666,7 +687,7 @@ class App(BaseHTTPRequestHandler):
         self.render("알림톡 발송", f"""
             {feedback}{provider_notice}
             <p class="test-link"><a href="/admin/test-alimtalk">알림톡 테스트 발송</a></p>
-            {bulk_panel}
+            <div id="live-bulk" data-live>{bulk_panel}</div>
             <section class="roster messages-roster">
               <div class="roster-header">
                 <div><h2>발송 대상</h2><span class="live-indicator">자동 갱신</span></div>
@@ -989,15 +1010,16 @@ class App(BaseHTTPRequestHandler):
             self.respond(303, headers={"Location": path})
             return
         proof = form.get("proof", [""])[0]
-        if step not in ("arrive", "meal") or not hmac.compare_digest(
-            proof.encode(), signature("onsite:" + token).encode()
-        ):
-            self.respond(403)
+        if step not in ("arrive", "meal"):
+            self.respond(400)
+            return
+        if not hmac.compare_digest(proof.encode(), signature("onsite:" + token).encode()):
+            self.render("참가권을 다시 열어 주세요", f'<p>이 화면의 확인 요청이 만료되었습니다.</p><a href="{path}">최신 참가권 열기</a>', 403, layout="ticket")
             return
         with database() as db:
             row = db.execute("SELECT id FROM applications WHERE confirmation_token = ?", (token,)).fetchone()
         if row is None:
-            self.respond(404)
+            self.confirmation(path)
             return
         record_on_site(step, row["id"])
         self.respond(303, headers={"Location": path})
@@ -1068,6 +1090,7 @@ class App(BaseHTTPRequestHandler):
                     "send-arrival": "도착 알림톡을 발송 대기열에 추가했습니다.",
                     "ticket-reconciled-failed": "발송 실패로 정리했습니다. 다시 보내려면 참가권 발송을 누르세요.",
                     "ticket-reconciled-confirmed": "솔라피가 수신 성공을 확인해 성공 상태로 반영했습니다.",
+                    "bulk-changed": "발송 대상이 변경되었습니다. 현재 인원을 확인하고 다시 발송해 주세요.",
                     "ticket-not-queued": "발송 대기열에 추가하지 않았습니다. 수신 상태, 1분 대기 여부 또는 솔라피 연결을 확인해 주세요.",
                     "ticket-state-changed": "수신 상태가 이미 바뀌었거나 발송 대기 시간이 지나지 않았습니다.",
                     "state-changed": "상태가 이미 바뀌었거나 이전 단계가 완료되지 않았습니다.",
@@ -1221,7 +1244,11 @@ class App(BaseHTTPRequestHandler):
             if not re.fullmatch(r"[0-9]{1,18}", through_id):
                 self.respond(400)
                 return
-            self.messages_redirect(queued=queue_tickets(through_id=int(through_id)))
+            queued = queue_tickets(through_id=int(through_id), expected=form.get("snapshot", [""])[0])
+            if queued is None:
+                self.messages_redirect(event="bulk-changed")
+            else:
+                self.messages_redirect(queued=queued)
         else:
             application_id = form.get("id", [""])[0]
             if not re.fullmatch(r"[0-9]{1,18}", application_id):

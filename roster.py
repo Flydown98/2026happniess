@@ -7,6 +7,8 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.worksheet.datavalidation import DataValidation
 from openpyxl.utils.exceptions import InvalidFileException
 
+# XML 1.0 cannot represent these characters in worksheet cells.
+INVALID_CELL_TEXT = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
 LEGACY_HEADERS = ("이름", "휴대전화 번호")
 HEADERS = (*LEGACY_HEADERS, "구분", "도시락 수령 대상")
 CATEGORIES = ("활동지원사", "맞춤형지원사", "근로지원인", "복지관 이용인", "기타")
@@ -17,6 +19,8 @@ MAX_ROWS = 2000
 
 def participant(name, phone):
     name = unicodedata.normalize("NFC", name.strip()) if isinstance(name, str) else ""
+    if INVALID_CELL_TEXT.search(name):
+        raise ValueError("이름에 표시할 수 없는 문자가 있습니다. 이름을 다시 입력해 주세요.")
     if type(phone) is int and 1000000000 <= phone <= 1099999999:
         phone = f"0{phone}"
     phone = re.sub(r"[ -]", "", phone) if isinstance(phone, str) else ""
@@ -129,7 +133,7 @@ def roster_report(rows, now):
     for number, row in enumerate(rows, 2):
         state = attendance_status(row)
         counts[state] += 1
-        sheet.append((row["name"], row["phone"], row["category"] or "미분류", local_time(row["created_at"]),
+        sheet.append((INVALID_CELL_TEXT.sub("", row["name"]), row["phone"], row["category"] or "미분류", local_time(row["created_at"]),
                       state, local_time(row["arrived_at"]), "대상" if row["meal_eligible"] else "미대상",
                       "수령" if row["meal_at"] else ("미수령" if row["meal_eligible"] else "미대상"),
                       local_time(row["meal_at"]), local_time(row["canceled_at"]), row["ticket"]))

@@ -1,6 +1,11 @@
 const body = document.body;
 let revision = body.dataset.revision;
 const delay = 3500;
+const note = document.getElementById("connection-note");
+function showConnection(message) {
+    note.textContent = message;
+    note.hidden = !message;
+}
 
 async function refresh() {
     try {
@@ -9,8 +14,22 @@ async function refresh() {
             headers: { "If-None-Match": revision },
             cache: "no-store",
             redirect: "manual",
+            signal: window.AbortSignal?.timeout?.(12000),
         });
-        if (!response.ok) return;
+        if (response.type === "opaqueredirect" && body.classList.contains("dashboard")) {
+            location.assign("/admin/login");
+            return;
+        }
+        if (response.status === 404 && body.classList.contains("ticket")) {
+            location.reload();
+            return;
+        }
+        if (response.status === 304) {
+            showConnection("");
+            return;
+        }
+        if (!response.ok) throw new Error("refresh");
+        showConnection("");
         const page = new DOMParser().parseFromString(await response.text(), "text/html");
         for (const current of document.querySelectorAll("[data-live]")) {
             const next = page.getElementById(current.id);
@@ -38,7 +57,7 @@ async function refresh() {
         revision = page.body.dataset.revision || revision;
         if (body.classList.contains("ticket")) document.title = page.title;
     } catch (error) {
-        // The current page remains usable while the connection recovers.
+        showConnection("자동 갱신이 중단되었습니다. 연결이 복구되면 최신 상태를 표시합니다.");
     } finally {
         window.setTimeout(refresh, delay);
     }

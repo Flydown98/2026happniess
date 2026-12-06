@@ -361,3 +361,5 @@ select {
 .roster-filter { display: flex; align-items: end; gap: .65rem; flex-wrap: wrap; }
 .roster-filter input { width: min(100%, 22rem); }
 .roster-filter a { align-self: center; }
+
+#connection-note { position: fixed; z-index: 5; bottom: .6rem; left: 50%; transform: translateX(-50%); width: max-content; max-width: 90vw; padding: .7rem 1rem; border-radius: .6rem; background: #382452; color: white; }

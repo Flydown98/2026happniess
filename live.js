@@ -33,13 +33,20 @@ async function refresh() {
         const page = new DOMParser().parseFromString(await response.text(), "text/html");
         for (const current of document.querySelectorAll("[data-live]")) {
             const next = page.getElementById(current.id);
-            if (!next || current.innerHTML === next.innerHTML) continue;
+            if (!next) continue;
+            for (const entry of current.querySelectorAll("details[open][id]")) {
+                const updated = page.getElementById(entry.id);
+                if (updated) updated.open = true;
+            }
+            if (current.innerHTML === next.innerHTML) continue;
             const active = document.activeElement;
             const inside = current.contains(active);
             const form = inside ? active.form : null;
             const link = inside && active.matches("a[href]") ? active.getAttribute("href") : null;
             const participant = form?.elements.namedItem("id")?.value;
+            const summaryId = inside && active.matches("summary") ? active.parentElement.id : null;
             current.replaceWith(next);
+            if (summaryId) document.getElementById(summaryId)?.querySelector("summary")?.focus({ preventScroll: true });
             if (link) {
                 const replacement = Array.from(next.querySelectorAll("a[href]"))
                     .find(anchor => anchor.getAttribute("href") === link);

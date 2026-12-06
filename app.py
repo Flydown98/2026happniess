@@ -727,16 +727,18 @@ class App(BaseHTTPRequestHandler):
                     meal += self.action_form("cancel-meal", person_id, "도시락 수령 취소")
             participation = self.action_form("withdraw", person_id, "참여 취소")
             if row["canceled_at"]:
-                participation = self.action_form("restore-participation", person_id, "참여 복원")
+                participation = self.action_form("restore-participation", person_id, "참여 취소 되돌리기")
                 arrival = f'<span class="status failed">참여 취소</span><small>{kst(row["canceled_at"])}</small>'
-            records.append(f"""<tr>
-                <td data-label="이름" class="person-name">{escape(row['name'])}<small>{escape(category)}</small>
-                  <a class="edit-link" href="/admin/participants/edit?id={person_id}">정보 수정</a>
-                  <a class="edit-link" href="/admin/participants/delete?id={person_id}">명단 삭제</a></td>
-                <td data-label="휴대전화">{escape(row['phone'])}</td>
-                <td data-label="참가권"><span class="ticket-code">{escape(row['ticket'])}</span>{ticket}</td>
-                <td data-label="참여 확인">{arrival}{participation}</td>
-                <td data-label="도시락">{meal}</td></tr>""")
+            records.append(f"""<details class="person-entry" id="person-{person_id}">
+              <summary><strong>{escape(row['name'])}</strong><span>{escape(row['phone'])}</span></summary>
+              <dl class="person-fields">
+                <div><dt>구분</dt><dd>{escape(category)}
+                  <a href="/admin/participants/edit?id={person_id}">정보 수정</a>
+                  <a href="/admin/participants/delete?id={person_id}">명단 삭제</a></dd></div>
+                <div><dt>참가권</dt><dd><span class="ticket-code">{escape(row['ticket'])}</span>{ticket}</dd></div>
+                <div><dt>참여 확인</dt><dd>{arrival}{participation}</dd></div>
+                <div><dt>도시락 수령</dt><dd>{meal}</dd></div>
+              </dl></details>""")
         active_rows = [row for row in rows if row["canceled_at"] is None]
         waiting = sum(row["arrived_at"] is None for row in active_rows)
         arrived = sum(bool(row["arrived_at"]) for row in active_rows)
@@ -744,7 +746,7 @@ class App(BaseHTTPRequestHandler):
         canceled = len(rows) - len(active_rows)
         feedback = f'<p class="notice feedback" role="{"alert" if status >= 400 else "status"}">{escape(notice)}</p>' if notice else ""
         empty = "조회 조건에 맞는 참가자가 없습니다." if search or attendance else "위에서 엑셀 명단을 올리거나 한 명을 직접 등록하세요."
-        contents = "".join(records) or f'<tr><td colspan="5">{empty}</td></tr>'
+        contents = "".join(records) or f'<p class="roster-tools">{empty}</p>'
         options = ''.join(f'<option{" selected" if attendance == label else ""}>{label}</option>'
                           for label in ("참석", "미참석", "참여 취소"))
         self.render("참가자 관리", f"""
@@ -786,9 +788,7 @@ class App(BaseHTTPRequestHandler):
             <button class="button-quiet">조회</button><a href="/admin">전체 보기</a>
           </form>
         </div>
-        <div class="table-wrap"><table><thead><tr><th>이름</th><th>휴대전화</th>
-        <th>참가권</th><th>참여 확인</th><th>도시락</th>
-        </tr></thead><tbody id="live-roster" data-live>{contents}</tbody></table></div>
+        <div id="live-roster" data-live>{contents}</div>
         </section>""", status, layout="dashboard")
 
     def show_test_alimtalk(self, notice="", status=200, result_url=""):

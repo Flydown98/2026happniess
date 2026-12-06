@@ -384,3 +384,23 @@ select {
 .roster-filter a { align-self: center; }
 
 #connection-note { position: fixed; z-index: 5; bottom: .6rem; left: 50%; transform: translateX(-50%); width: max-content; max-width: 90vw; padding: .7rem 1rem; border-radius: .6rem; background: #382452; color: white; }
+
+.person-entry { border-top: 1px solid var(--line); }
+.person-entry summary {
+  display: grid; grid-template-columns: minmax(4rem, 13rem) 1fr auto;
+  align-items: center; gap: .75rem; min-height: 46px; padding: .55rem 1rem;
+  cursor: pointer; list-style: none; font-variant-numeric: tabular-nums;
+}
+.person-entry summary::-webkit-details-marker { display: none; }
+.person-entry summary strong { overflow-wrap: anywhere; }
+.person-entry summary::after {
+  content: ""; width: .5rem; height: .5rem; border: solid var(--purple);
+  border-width: 0 2px 2px 0; transform: rotate(-45deg); margin-right: .3rem;
+}
+.person-entry[open] summary::after { transform: rotate(45deg); }
+.person-entry[open] summary, .person-entry summary:hover { background: #f5f2fb; }
+.person-entry summary:focus-visible { outline: 2px solid var(--purple); outline-offset: -3px; }
+.person-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); gap: 1rem; padding: 1rem; }
+.person-fields dt { font-size: .82rem; font-weight: 700; color: var(--muted); margin-bottom: .45rem; }
+.person-fields dd { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; font-size: .9rem; }
+.person-fields button { padding: .4rem .65rem; min-height: 38px; }

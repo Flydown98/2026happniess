@@ -229,6 +229,22 @@ def insert_participants(entries):
     return import_participants(entries)[0]
 
 
+def reset_snapshot(rows):
+    history = sorted((r["id"], r["status"], r["ticket_attempt_at"], r["reference"])
+                     for r in rows if r["status"] != "new")
+    return signature("reset-ticket-history:" + repr(history))
+
+
+def reset_ticket_history(snapshot):
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        rows = db.execute("SELECT id, status, ticket_attempt_at, reference FROM applications").fetchall()
+        if any(r["status"] in ("queued", "sending") for r in rows) or snapshot != reset_snapshot(rows):
+            return None
+        return db.execute("""UPDATE applications SET status='new', reference=NULL, code=NULL,
+            confirmed_at=NULL, ticket_attempt_at=NULL, ticket_account=NULL WHERE status!='new'""").rowcount
+
+
 def ticket_retry_wait_elapsed(row, now):
     attempt = row["ticket_attempt_at"]
     return attempt is None or now - attempt >= TICKET_RETRY_SECONDS
@@ -852,9 +868,25 @@ class App(BaseHTTPRequestHandler):
         contents = "".join(records) or '<tr><td colspan="4">표시할 참가자가 없습니다.</td></tr>'
         bulk_panel = f'<section class="forms alimtalk-bulk" aria-label="일괄 발송 설정">{bulk}</section>' if bulk else ""
         feedback = f'<p class="notice feedback" role="{"alert" if status >= 400 else "status"}">{escape(notice)}</p>' if notice else ""
+        history_count = sum(r["status"] != "new" for r in rows)
+        reset_control = ""
+        if history_count:
+            busy = any(r["status"] in ("queued", "sending") for r in rows)
+            reset_control = '<p>발송 대기열 처리가 끝나면 초기화할 수 있습니다.</p>' if busy else f"""
+                <form action="/admin/reset-ticket-history" method="post" class="application">
+                  <input type="hidden" name="csrf" value="{csrf}">
+                  <input type="hidden" name="snapshot" value="{reset_snapshot(rows)}">
+                  <p>이미 솔라피에 접수된 메시지는 이후에도 도착할 수 있습니다. 초기화한 참가자는 다음 일괄 발송 대상에 다시 포함될 수 있습니다.</p>
+                  <label class="check"><input type="checkbox" required name="confirm" value="yes">
+                    전체 명단의 참가권 알림톡 기록 {history_count}건을 발송 전으로 변경합니다.</label>
+                  <button class="button-cancel">참가권 발송 기록 초기화</button>
+                </form>"""
         self.render("알림톡 발송", f"""
             {NOTICE_NAV}{feedback}{provider_notice}
             <p class="test-link"><a href="/admin/test-alimtalk">알림톡 테스트 발송</a></p>
+            <details><summary>테스트용 발송 기록 초기화</summary>
+              <div id="live-reset" data-live>{reset_control or '초기화할 참가권 발송 기록이 없습니다.'}</div>
+            </details>
             <div id="live-bulk" data-live>{bulk_panel}</div>
             <section class="roster messages-roster">
               <div class="roster-header">
@@ -1288,6 +1320,7 @@ class App(BaseHTTPRequestHandler):
                     "send-arrival": "도착 알림톡을 발송 대기열에 추가했습니다.",
                     "ticket-reconciled-failed": "발송 실패로 정리했습니다. 다시 보내려면 참가권 발송을 누르세요.",
                     "ticket-reconciled-confirmed": "솔라피가 수신 성공을 확인해 성공 상태로 반영했습니다.",
+                    "reset-changed": "발송 상태가 변경되었습니다. 현재 기록을 다시 확인해 주세요.",
                     "bulk-changed": "발송 대상이 변경되었습니다. 현재 인원을 확인하고 다시 발송해 주세요.",
                     "ticket-not-queued": "발송 대기열에 추가하지 않았습니다. 수신 상태, 1분 대기 여부 또는 솔라피 연결을 확인해 주세요.",
                     "ticket-state-changed": "수신 상태가 이미 바뀌었거나 발송 대기 시간이 지나지 않았습니다.",
@@ -1296,6 +1329,9 @@ class App(BaseHTTPRequestHandler):
                 queued = query.get("queued", [""])[0]
                 if re.fullmatch(r"[0-9]{1,8}", queued):
                     notice = f"{queued}명을 발송 대기열에 추가했습니다."
+                reset = query.get("reset", [""])[0]
+                if re.fullmatch(r"[0-9]{1,8}", reset):
+                    notice = f"참가권 알림톡 {reset}건을 발송 전으로 초기화했습니다."
                 stage = query.get("stage", [""])[0]
                 if stage in STAGES:
                     self.show_notices(stage, notice)
@@ -1395,7 +1431,7 @@ class App(BaseHTTPRequestHandler):
             return
         action = path.removeprefix("/admin/")
         on_site = ("ticket-link", "cancel-arrival", "cancel-meal", "send-arrival", "withdraw", "restore-participation", "mark-ticket-failed")
-        if not path.startswith("/admin/") or action not in ("login", "logout", "participants", "participants/edit", "participants/delete", "import", "send", "send-all", "send-notices", "test-alimtalk", *on_site):
+        if not path.startswith("/admin/") or action not in ("login", "logout", "participants", "participants/edit", "participants/delete", "import", "send", "send-all", "send-notices", "reset-ticket-history", "test-alimtalk", *on_site):
             self.respond(404)
             return
         if path != "/admin/login" and not self.authenticated():
@@ -1442,6 +1478,15 @@ class App(BaseHTTPRequestHandler):
             self.participant_edit(form.get("id", [""])[0], form)
         elif action in on_site:
             self.on_site_action(action, form)
+        elif action == "reset-ticket-history":
+            if form.get("confirm") != ["yes"]:
+                self.show_messages("초기화 대상을 확인해 주세요.", 400)
+                return
+            count = reset_ticket_history(form.get("snapshot", [""])[0])
+            if count is None:
+                self.messages_redirect(event="reset-changed")
+            else:
+                self.messages_redirect(reset=count)
         elif action == "send-notices":
             stage = form.get("stage", [""])[0]
             if stage not in STAGES:

@@ -11,6 +11,7 @@ from openpyxl.utils.exceptions import InvalidFileException
 INVALID_CELL_TEXT = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
 LEGACY_HEADERS = ("이름", "휴대전화 번호")
 HEADERS = (*LEGACY_HEADERS, "구분", "도시락 수령 대상")
+LINK_HEADERS = (*HEADERS, "참석 형태", "동반 이용인 이름", "동반 이용인 휴대전화")
 CATEGORIES = ("활동지원사", "맞춤형지원사", "근로지원인", "복지관 이용인", "기타")
 MEAL_OPTIONS = {"대상": True, "미대상": False}
 MAX_UPLOAD = 2 * 1024 * 1024
@@ -49,11 +50,11 @@ def read_roster(data):
         try:
             sheet = workbook.active
             sheet.reset_dimensions()
-            rows = sheet.iter_rows(min_col=1, max_col=4)
+            rows = sheet.iter_rows(min_col=1, max_col=7)
             header = next(rows, ())
             actual = tuple(str(cell.value or "").strip() for cell in header)
-            legacy = actual == (*LEGACY_HEADERS, "", "")
-            if not legacy and actual != HEADERS:
+            legacy = actual == (*LEGACY_HEADERS, "", "", "", "", "")
+            if not legacy and actual not in ((*HEADERS, "", "", ""), LINK_HEADERS):
                 raise ValueError("엑셀 첫 행의 제목이 양식과 다릅니다. 관리자 화면에서 양식을 내려받아 주세요.")
             participants = []
             seen = set()
@@ -63,19 +64,29 @@ def read_roster(data):
                     raise ValueError(f"파일 한 개에 최대 {MAX_ROWS}명까지 등록할 수 있습니다.")
                 if all(cell.value is None for cell in cells):
                     continue
-                name, phone, category, meal = cells
+                name, phone, category, meal, mode, guest, number_cell = cells
                 try:
                     if any(cell.data_type == "f" for cell in cells):
                         raise ValueError("수식 대신 값을 입력해 주세요.")
                     identity = participant(name.value, phone.value)
                     options = (None, True) if legacy else participant_options(category.value, meal.value)
+                    link = ()
+                    if any(c.value is not None for c in cells[4:]):
+                        if actual != LINK_HEADERS or category.value != CATEGORIES[0]:
+                            raise ValueError("동반자 설정은 새 양식의 활동지원사 행에 입력해 주세요.")
+                        if mode.value == "동반":
+                            link = ("동반", *participant(guest.value, number_cell.value))
+                        elif mode.value == "단독" and guest.value is None and number_cell.value is None:
+                            link = ("단독",)
+                        else:
+                            raise ValueError("동반이면 이용인 이름과 번호를, 단독이면 참석 형태만 입력하세요.")
                 except ValueError as error:
                     raise ValueError(f"엑셀 {number}행: {error}") from None
                 if identity in seen:
                     duplicates += 1
                     continue
                 seen.add(identity)
-                participants.append((*identity, *options))
+                participants.append((*identity, *options, *link))
         finally:
             workbook.close()
     except (BadZipFile, InvalidFileException, KeyError, OSError) as error:
@@ -89,13 +100,16 @@ def roster_template():
     workbook = Workbook()
     sheet = workbook.active
     sheet.title = "참가자 명단"
-    sheet.append(HEADERS)
+    sheet.append(LINK_HEADERS)
     sheet.column_dimensions["A"].width = 22
     sheet.column_dimensions["B"].width = 26
     sheet.column_dimensions["B"].number_format = "@"
     sheet.column_dimensions["C"].width = 22
     sheet.column_dimensions["D"].width = 22
-    for column, options in (("C", CATEGORIES), ("D", MEAL_OPTIONS)):
+    for column in "EFG":
+        sheet.column_dimensions[column].width = 24
+    sheet.column_dimensions["G"].number_format = "@"
+    for column, options in (("C", CATEGORIES), ("D", MEAL_OPTIONS), ("E", ("단독", "동반"))):
         validation = DataValidation(type="list", formula1='"' + ",".join(options) + '"', showErrorMessage=True)
         validation.errorTitle = "값 확인"
         validation.error = "목록에 있는 항목을 선택해 주세요."
@@ -128,15 +142,21 @@ def roster_report(rows, now):
     summary.title = "접수 현황"
     sheet = workbook.create_sheet("전체 명단")
     sheet.append(("이름", "휴대전화 번호", "구분", "명단 등록 시각", "참석 상태", "현장 참석 확인 시각",
-                  "도시락 대상", "도시락 수령", "도시락 수령 시각", "참여 취소 시각", "참가권 번호"))
+                  "도시락 대상", "도시락 수령", "도시락 수령 시각", "참여 취소 시각", "참가권 번호", "참석 형태", "동반 이용인 이름", "동반 이용인 휴대전화"))
+    by_id = {row["id"]: row for row in rows}
     counts = dict.fromkeys(("참석", "미참석", "참여 취소"), 0)
     for number, row in enumerate(rows, 2):
         state = attendance_status(row)
         counts[state] += 1
+        guest = by_id.get(row["companion_id"])
+        mode = "동반" if guest else "단독" if row["companion_id"] == 0 else None
         sheet.append((INVALID_CELL_TEXT.sub("", row["name"]), row["phone"], row["category"] or "미분류", local_time(row["created_at"]),
                       state, local_time(row["arrived_at"]), "대상" if row["meal_eligible"] else "미대상",
                       "수령" if row["meal_at"] else ("미수령" if row["meal_eligible"] else "미대상"),
-                      local_time(row["meal_at"]), local_time(row["canceled_at"]), row["ticket"]))
+                      local_time(row["meal_at"]), local_time(row["canceled_at"]), row["ticket"], mode,
+                      INVALID_CELL_TEXT.sub("", guest["name"]) if guest else None, guest["phone"] if guest else None))
+        if guest:
+            sheet.cell(number, 13).data_type = "s"
         sheet.cell(number, 1).data_type = "s"
     summary.append(("집계 항목", "결과"))
     summary.append(("다운로드 시각 (한국시간)", now.replace(tzinfo=None)))
@@ -144,7 +164,7 @@ def roster_report(rows, now):
     for label, count in counts.items():
         summary.append((label, count))
     sheet.auto_filter.ref = sheet.dimensions
-    for page, widths in ((summary, (36, 25)), (sheet, (22, 19, 20, 24, 15, 24, 16, 16, 24, 24, 23))):
+    for page, widths in ((summary, (36, 25)), (sheet, (22, 19, 20, 24, 15, 24, 16, 16, 24, 24, 23, 16, 22, 22))):
         page.freeze_panes = "A2"
         for index, width in enumerate(widths, 1):
             page.column_dimensions[get_column_letter(index)].width = width

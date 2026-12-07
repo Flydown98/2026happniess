@@ -104,3 +104,18 @@ docker run -d --name happiness-tickets --restart unless-stopped \
   --mount type=volume,source=happiness-data,target=/app/data \
   -p 127.0.0.1:3000:3000 happiness-tickets
 ```
+
+### 활동지원사 동반 등록과 안내 알림톡
+
+새 엑셀 양식에서 이용인은 별도 행에 구분을 **복지관 이용인**으로 입력합니다. 활동지원사 행에서 참석 형태를 **동반**으로 고른 뒤 해당 이용인의 이름과 휴대전화 번호를 입력합니다. 같은 파일의 행 순서는 자유입니다. 단독 참석은 **단독**만 선택합니다. 참석 형태를 비워 둔 기존 명단은 안내 발송에서 제외됩니다. 기존 대상의 연결은 **정보 수정** 또는 엑셀의 기존 정보 업데이트로 변경합니다.
+
+**알림톡 발송 → 접수완료 / 전날 안내**에서 단독·동반별 인원을 확인하고 한 명 또는 미발송 전체에 발송합니다. 전날 안내는 행사 전날 담당자가 직접 발송합니다. 참가권과 도착 알림의 발송 기록은 별도로 관리됩니다. 승인 템플릿의 이름 변수는 `#{이름}`, 개인 참가권 버튼을 사용하는 경우 링크는 `https://2026happniess-production.up.railway.app/confirm/#{참가토큰}`입니다.
+
+| 템플릿 | 단일 계정 환경변수 |
+|---|---|
+| 접수완료 단독 | SOLAPI_RECEIPT_SOLO_TEMPLATE_ID |
+| 접수완료 동반 | SOLAPI_RECEIPT_PAIRED_TEMPLATE_ID |
+| 전날 안내 단독 | SOLAPI_REMINDER_SOLO_TEMPLATE_ID |
+| 전날 안내 동반 | SOLAPI_REMINDER_PAIRED_TEMPLATE_ID |
+
+활동지원사 비용 분리 모드에서는 위 변수명의 `SOLAPI_`를 `SOLAPI_ACTIVITY_`로 바꾸고 활동지원사 계정에 승인된 템플릿 ID를 넣습니다.

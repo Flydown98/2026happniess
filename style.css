@@ -410,3 +410,16 @@ select {
 .raffle-panel ul { list-style: none; padding: 0; }
 .raffle-panel li { display: flex; flex-wrap: wrap; gap: .7rem; align-items: baseline; border-top: 1px solid var(--line); padding: .8rem 0; }
 .raffle-panel small { color: var(--muted); }
+
+.draw-stage { border-radius: 14px; padding: clamp(1.5rem, 5vw, 4rem) 1rem; background: linear-gradient(115deg, #21162bd9, #2113319c), #21152e url("/night.webp") center 70% / cover; color: #fff5dd; text-align: center; }
+.draw-round { color: #f3d99f; font-weight: 700; }
+.draw-window { margin: 1.5rem auto .65rem; border-block: 1px solid #d9b97877; max-width: 42rem; padding: 1.3rem .4rem; }
+.draw-name { font-size: clamp(2.1rem, 6vw, 5rem); line-height: 1.2; font-weight: 800; overflow-wrap: anywhere; }
+.draw-stage form { justify-content: center; margin-bottom: 0; }
+.draw-stage .draw-button { min-width: 10rem; background: #f7d894; color: #352238; }
+.draw-stage.rolling .draw-button { background: #fff5dd; }
+.draw-stage .draw-button:disabled { opacity: .65; }
+@media (prefers-reduced-motion: no-preference) {
+  .draw-stage.rolling .draw-name { animation: reel-tick .1s ease-out infinite; }
+  @keyframes reel-tick { from { transform: translateY(-.1em); opacity: .6; } to { transform: translateY(0); opacity: 1; } }
+}

@@ -9,7 +9,7 @@ function showConnection(message) {
 
 async function refresh() {
     try {
-        if (document.hidden) return;
+        if (document.hidden || body.hasAttribute("data-drawing")) return;
         const response = await fetch(location.href, {
             headers: { "If-None-Match": revision },
             cache: "no-store",
@@ -31,6 +31,7 @@ async function refresh() {
         if (!response.ok) throw new Error("refresh");
         showConnection("");
         const page = new DOMParser().parseFromString(await response.text(), "text/html");
+        if (body.hasAttribute("data-drawing")) return;
         for (const current of document.querySelectorAll("[data-live]")) {
             const next = page.getElementById(current.id);
             if (!next) continue;

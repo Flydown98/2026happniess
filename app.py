@@ -708,6 +708,8 @@ class App(BaseHTTPRequestHandler):
             self.respond(304, headers={"ETag": revision})
             return
         script = '<script defer src="/live.js"></script>' if live else ""
+        if urlsplit(self.path).path == "/admin/raffle" and layout == "dashboard":
+            script += '<script defer src="/raffle.js"></script>'
         if live:
             frame += '<p id="connection-note" role="status" hidden></p>'
         revision_attribute = f" data-revision='{revision}'" if live else ""
@@ -822,10 +824,10 @@ class App(BaseHTTPRequestHandler):
             <tbody id="live-notices" data-live>{''.join(records) or '<tr><td colspan="4">등록된 활동지원사가 없습니다.</td></tr>'}</tbody>
             </table></div>""", layout="dashboard")
 
-    def show_raffle(self, result=""):
+    def show_raffle(self, result="", reveal=""):
         with database() as db:
             db.execute("BEGIN")
-            count = db.execute("SELECT COUNT(*) " + RAFFLE_POOL).fetchone()[0]
+            candidates = db.execute("SELECT a.name " + RAFFLE_POOL + " ORDER BY a.id").fetchall()
             winners = db.execute("""SELECT w.round, w.drawn_at, a.name, a.phone FROM raffle_winners w
                 LEFT JOIN applications a ON a.id=w.person_id ORDER BY w.round DESC""").fetchall()
         next_round = winners[0]["round"] + 1 if winners else 1
@@ -835,14 +837,23 @@ class App(BaseHTTPRequestHandler):
             items.append(f"<li><strong>{w['round']}회 · {identity}</strong><small>{kst(w['drawn_at'])}</small></li>")
         message = {"already-drawn": "이미 처리된 회차입니다. 당첨 결과를 확인하세요.",
                    "empty": "추첨할 참가자가 없습니다."}.get(result, "")
+        names = "".join(f"<option>{escape(r['name'])}</option>" for r in candidates)
+        last = next((w for w in winners if str(w["round"]) == reveal), winners[0] if winners else None)
+        title = escape(last["name"] or "삭제된 참가자") if last else "행운의 주인공은?"
+        subtitle = f'{last["round"]}회 당첨 · 끝번호 {escape(last["phone"][-4:])}' if last and last["phone"] else "행복지킴이의 밤"
         self.render("행운권 추첨", f"""
           <div id="live-raffle" data-live class="raffle-panel">
-            <p>현장 참여 확인을 마친 참가자 중 한 명을 추첨합니다. 참여 취소자와 기존 당첨자는 제외됩니다.</p>
-            <form action="/admin/raffle" method="post">
-              <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="round" value="{next_round}">
-              <strong>현재 추첨 대상 {count}명</strong>
-              <button{'' if count else ' disabled'}>{next_round}회 · 한 명 추첨</button>
-            </form>
+            <section class="draw-stage">
+              <p class="draw-round">제 {next_round} 회 추첨 · 대상 {len(candidates)}명</p>
+              <div class="draw-window"><div class="draw-name">{title}</div></div>
+              <p class="draw-caption">{subtitle}</p>
+              <form action="/admin/raffle" method="post">
+                <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="round" value="{next_round}">
+                <button class="draw-button"{'' if candidates else ' disabled'}>룰렛 시작</button>
+              </form>
+              <datalist id="draw-names">{names}</datalist>
+              <noscript>애니메이션 없이 한 명을 즉시 추첨합니다.</noscript>
+            </section>
             <p role="status">{message}</p>
             <h2>당첨 결과</h2>
             {('<ul>' + ''.join(items) + '</ul>') if items else '<p>아직 당첨자가 없습니다.</p>'}
@@ -1365,7 +1376,8 @@ class App(BaseHTTPRequestHandler):
                                 attendance=query.get("attendance", [""])[0])
         elif path == "/admin/raffle":
             if self.authenticated():
-                self.show_raffle(parse_qs(parsed.query).get("result", [""])[0])
+                query = parse_qs(parsed.query)
+                self.show_raffle(query.get("result", [""])[0], query.get("reveal", [""])[0])
         elif path == "/admin/messages":
             if self.authenticated():
                 query = parse_qs(parsed.query)
@@ -1415,9 +1427,10 @@ class App(BaseHTTPRequestHandler):
             if self.authenticated():
                 self.respond(200, roster_template(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                              {"Content-Disposition": 'attachment; filename="participants.xlsx"'})
-        elif path in ("/style.css", "/live.js", "/night.webp"):
+        elif path in ("/style.css", "/live.js", "/raffle.js", "/night.webp"):
             mime = {
                 "/style.css": "text/css; charset=utf-8",
+                "/raffle.js": "text/javascript; charset=utf-8",
                 "/live.js": "text/javascript; charset=utf-8",
                 "/night.webp": "image/webp",
             }[path]
@@ -1546,7 +1559,7 @@ class App(BaseHTTPRequestHandler):
                 self.respond(400)
                 return
             result = draw_winner(int(number))
-            self.respond(303, headers={"Location": "/admin/raffle?result=" + result})
+            self.respond(303, headers={"Location": "/admin/raffle?" + urlencode({"result": result, "reveal": number})})
         elif action == "send-notices":
             stage = form.get("stage", [""])[0]
             if stage not in STAGES:

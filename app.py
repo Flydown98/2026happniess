@@ -21,6 +21,7 @@ from roster import CATEGORIES, MAX_UPLOAD, MEAL_OPTIONS, participant, participan
 from solapi import Solapi
 
 KST = timezone(timedelta(hours=9))
+CHECK_IN_OPENS_AT = datetime(2026, 12, 17, 16, tzinfo=KST)
 ROOT = Path(__file__).resolve().parent
 DB = Path(os.environ.get("DB_PATH", ROOT / "data" / "applications.sqlite3"))
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
@@ -555,6 +556,10 @@ def ticket_path(db, person_id):
         WHERE id = ? RETURNING confirmation_token
     """, (secrets.token_urlsafe(32), person_id)).fetchone()
     return f"/confirm/{row['confirmation_token']}" if row else None
+
+
+def check_in_open():
+    return datetime.now(KST) >= CHECK_IN_OPENS_AT
 
 
 def record_on_site(action, application_id):
@@ -1252,7 +1257,8 @@ class App(BaseHTTPRequestHandler):
             return
         arrived = bool(row["arrived_at"])
         meal_received = bool(row["meal_at"])
-        check_disabled = " disabled" if arrived else ""
+        before_open = not check_in_open()
+        check_disabled = " disabled" if arrived or before_open else ""
         meal_disabled = " disabled" if not arrived or meal_received else ""
         check_label = "참여 확인 완료" if arrived else "참여 확인"
         meal_label = "도시락 수령 완료" if meal_received else "도시락 수령 확인"
@@ -1266,6 +1272,8 @@ class App(BaseHTTPRequestHandler):
             meal_result = f"<div><dt>도시락 수령</dt><dd>{kst(row['meal_at']) if meal_received else '미수령'}</dd></div>"
         elif arrived:
             next_step = "참여가 확인되었습니다."
+        if before_open and not arrived:
+            next_step = f"참여 확인은 {CHECK_IN_OPENS_AT:%Y년 %m월 %d일} 오후 4시(한국시간)부터 가능합니다."
         action_layout = "ticket-actions" if meal_button else "ticket-actions single-step"
         title = "도착이 완료되었습니다!" if arrived else "행사 참가권"
         self.render(title, f"""
@@ -1312,7 +1320,8 @@ class App(BaseHTTPRequestHandler):
         if row is None:
             self.confirmation(path)
             return
-        record_on_site(step, row["id"])
+        if step != "arrive" or check_in_open():
+            record_on_site(step, row["id"])
         self.respond(303, headers={"Location": path})
 
     def on_site_action(self, action, form):

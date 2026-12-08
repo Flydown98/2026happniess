@@ -751,7 +751,7 @@ class App(BaseHTTPRequestHandler):
             path = "/" + path.split("/")[1] + "/[redacted]"
         self.log_message("%s %s %s", self.command, path, code)
 
-    def render(self, title, content, status=200, layout="login"):
+    def render(self, title, content, status=200, layout="login", invitation=False):
         event = "행복지킴이의 밤"
         mark = '<span class="brand-mark" aria-hidden="true">✦</span>'
         if layout == "dashboard":
@@ -775,10 +775,17 @@ class App(BaseHTTPRequestHandler):
                   </nav>
                   <h1>{title}</h1>{content}</main>"""
         elif layout == "ticket":
+            header = f'<div class="brand ticket-brand">{mark}<span>{event}<small>남양주시장애인복지관</small></span></div>'
+            if invitation:
+                header = """<nav class="invitation-links" aria-label="초대장 메뉴">
+                    <a href="#personal-ticket">내 참가권 바로가기 ↓</a><a href="/invitation.webp" target="_blank" rel="noopener">초대장 크게 보기 ↗</a>
+                  </nav><img class="invitation-poster" src="/invitation.webp" width="1274" height="1800"
+                    alt="2026 행복지킴이의 밤. 스무 번의 계절, Good Bye 2026 그대를 위한 밤. 천록담 출연.
+                    12월 17일 목요일 오후 6시, 남양주체육문화센터 실내체육관. 식전공연, 기념식, 미니콘서트, 시상식.">"""
             frame = f"""
-                <main class="ticket-shell">
-                  <div class="brand ticket-brand">{mark}<span>{event}<small>남양주시장애인복지관</small></span></div>
-                  <article class="ticket-card" id="live-ticket" data-live>
+                <main class="ticket-shell" id="live-ticket" data-live>
+                  {header}
+                  <article class="ticket-card" id="personal-ticket">
                     <h1>{title}</h1>{content}
                   </article>
                 </main>"""
@@ -1426,7 +1433,7 @@ class App(BaseHTTPRequestHandler):
               <div><dt>참여 확인</dt><dd>{kst(row['arrived_at'])}</dd></div>
               {meal_result}
             </dl>
-        """, layout="ticket")
+        """, layout="ticket", invitation=True)
 
     def submit_ticket(self, path):
         token = self.ticket_token(path)
@@ -1580,12 +1587,13 @@ class App(BaseHTTPRequestHandler):
             if self.authenticated():
                 self.respond(200, roster_template(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                              {"Content-Disposition": 'attachment; filename="participants.xlsx"'})
-        elif path in ("/style.css", "/live.js", "/raffle.js", "/night.webp"):
+        elif path in ("/style.css", "/live.js", "/raffle.js", "/night.webp", "/invitation.webp"):
             mime = {
                 "/style.css": "text/css; charset=utf-8",
                 "/raffle.js": "text/javascript; charset=utf-8",
                 "/live.js": "text/javascript; charset=utf-8",
                 "/night.webp": "image/webp",
+                "/invitation.webp": "image/webp",
             }[path]
             self.respond(200, (ROOT / path[1:]).read_bytes(), mime)
         else:

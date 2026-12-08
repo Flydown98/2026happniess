@@ -441,3 +441,8 @@ select {
   @keyframes slot-land { 50% { transform: translateY(8%) scale(1.09); } }
   @keyframes prize-reveal { from { opacity: .2; transform: scale(.86); } 60% { transform: scale(1.06); } }
 }
+
+.invitation-links { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .25rem .75rem; padding-bottom: .5rem; }
+.invitation-links a { color: #fff3da; font-size: .92rem; padding: .6rem 0; }
+.invitation-poster { display: block; width: 100%; height: auto; background: #fff; }
+#personal-ticket { scroll-margin-top: .75rem; }

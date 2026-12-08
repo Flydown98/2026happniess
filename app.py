@@ -147,6 +147,9 @@ def init_database():
     DB.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
+        db.execute("""CREATE TABLE IF NOT EXISTS raffle_winners (
+            round INTEGER PRIMARY KEY, person_id INTEGER NOT NULL UNIQUE,
+            drawn_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
         db.execute(APPLICATIONS_SCHEMA)
         phone_is_unique = db.execute("""
             SELECT 1 FROM pragma_index_list('applications') AS indexes
@@ -227,6 +230,24 @@ def import_participants(entries, update_existing=False):
 
 def insert_participants(entries):
     return import_participants(entries)[0]
+
+
+RAFFLE_POOL = """FROM applications a WHERE a.arrived_at IS NOT NULL AND a.canceled_at IS NULL
+    AND NOT EXISTS (SELECT 1 FROM raffle_winners w WHERE w.person_id=a.id)"""
+
+
+def draw_winner(expected_round):
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        next_round = db.execute("SELECT COALESCE(MAX(round), 0) + 1 FROM raffle_winners").fetchone()[0]
+        if expected_round != next_round:
+            return "already-drawn"
+        candidates = db.execute("SELECT a.id " + RAFFLE_POOL).fetchall()
+        if not candidates:
+            return "empty"
+        winner = secrets.choice(candidates)
+        db.execute("INSERT INTO raffle_winners(round, person_id) VALUES (?, ?)", (next_round, winner["id"]))
+    return "drawn"
 
 
 def reset_snapshot(rows):
@@ -645,7 +666,9 @@ class App(BaseHTTPRequestHandler):
         mark = '<span class="brand-mark" aria-hidden="true">✦</span>'
         if layout == "dashboard":
             in_messages = urlsplit(self.path).path in ("/admin/messages", "/admin/test-alimtalk", "/admin/send-all")
-            roster_current = '' if in_messages else ' aria-current="page"'
+            in_raffle = urlsplit(self.path).path == "/admin/raffle"
+            raffle_current = ' aria-current="page"' if in_raffle else ''
+            roster_current = '' if in_messages or in_raffle else ' aria-current="page"'
             messages_current = ' aria-current="page"' if in_messages else ''
             frame = f"""
                 <header class="topbar"><div class="topbar-inner">
@@ -658,6 +681,7 @@ class App(BaseHTTPRequestHandler):
                   <nav class="admin-tabs" aria-label="관리 메뉴">
                     <a href="/admin"{roster_current}>참가자 명단</a>
                     <a href="/admin/messages"{messages_current}>알림톡 발송</a>
+                    <a href="/admin/raffle"{raffle_current}>행운권 추첨</a>
                   </nav>
                   <h1>{title}</h1>{content}</main>"""
         elif layout == "ticket":
@@ -678,7 +702,7 @@ class App(BaseHTTPRequestHandler):
                   </section>
                   <section class="login-panel"><h1>{title}</h1>{content}</section>
                 </main>"""
-        live = status == 200 and (layout == "ticket" or urlsplit(self.path).path in ("/admin", "/admin/messages"))
+        live = status == 200 and (layout == "ticket" or urlsplit(self.path).path in ("/admin", "/admin/messages", "/admin/raffle"))
         revision = '"' + hashlib.sha256(frame.encode()).hexdigest()[:24] + '"' if live else ""
         if live and self.command == "GET" and self.headers.get("If-None-Match") == revision:
             self.respond(304, headers={"ETag": revision})
@@ -797,6 +821,32 @@ class App(BaseHTTPRequestHandler):
             <div class="table-wrap"><table><thead><tr><th>활동지원사</th><th>전화번호</th><th>동반 이용인</th><th>발송 상태</th></tr></thead>
             <tbody id="live-notices" data-live>{''.join(records) or '<tr><td colspan="4">등록된 활동지원사가 없습니다.</td></tr>'}</tbody>
             </table></div>""", layout="dashboard")
+
+    def show_raffle(self, result=""):
+        with database() as db:
+            db.execute("BEGIN")
+            count = db.execute("SELECT COUNT(*) " + RAFFLE_POOL).fetchone()[0]
+            winners = db.execute("""SELECT w.round, w.drawn_at, a.name, a.phone FROM raffle_winners w
+                LEFT JOIN applications a ON a.id=w.person_id ORDER BY w.round DESC""").fetchall()
+        next_round = winners[0]["round"] + 1 if winners else 1
+        items = []
+        for w in winners:
+            identity = f"{escape(w['name'])} · 끝번호 {escape(w['phone'][-4:])}" if w["name"] else "삭제된 참가자"
+            items.append(f"<li><strong>{w['round']}회 · {identity}</strong><small>{kst(w['drawn_at'])}</small></li>")
+        message = {"already-drawn": "이미 처리된 회차입니다. 당첨 결과를 확인하세요.",
+                   "empty": "추첨할 참가자가 없습니다."}.get(result, "")
+        self.render("행운권 추첨", f"""
+          <div id="live-raffle" data-live class="raffle-panel">
+            <p>현장 참여 확인을 마친 참가자 중 한 명을 추첨합니다. 참여 취소자와 기존 당첨자는 제외됩니다.</p>
+            <form action="/admin/raffle" method="post">
+              <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="round" value="{next_round}">
+              <strong>현재 추첨 대상 {count}명</strong>
+              <button{'' if count else ' disabled'}>{next_round}회 · 한 명 추첨</button>
+            </form>
+            <p role="status">{message}</p>
+            <h2>당첨 결과</h2>
+            {('<ul>' + ''.join(items) + '</ul>') if items else '<p>아직 당첨자가 없습니다.</p>'}
+          </div>""", layout="dashboard")
 
     def show_messages(self, notice="", status=200, search=""):
         with database() as db:
@@ -1313,6 +1363,9 @@ class App(BaseHTTPRequestHandler):
                 }.get(query.get("event", [""])[0], "")
                 self.show_admin(notice, search=query.get("q", [""])[0][:80].strip().casefold(),
                                 attendance=query.get("attendance", [""])[0])
+        elif path == "/admin/raffle":
+            if self.authenticated():
+                self.show_raffle(parse_qs(parsed.query).get("result", [""])[0])
         elif path == "/admin/messages":
             if self.authenticated():
                 query = parse_qs(parsed.query)
@@ -1431,7 +1484,7 @@ class App(BaseHTTPRequestHandler):
             return
         action = path.removeprefix("/admin/")
         on_site = ("ticket-link", "cancel-arrival", "cancel-meal", "send-arrival", "withdraw", "restore-participation", "mark-ticket-failed")
-        if not path.startswith("/admin/") or action not in ("login", "logout", "participants", "participants/edit", "participants/delete", "import", "send", "send-all", "send-notices", "reset-ticket-history", "test-alimtalk", *on_site):
+        if not path.startswith("/admin/") or action not in ("login", "logout", "participants", "participants/edit", "participants/delete", "import", "send", "send-all", "send-notices", "reset-ticket-history", "test-alimtalk", "raffle", *on_site):
             self.respond(404)
             return
         if path != "/admin/login" and not self.authenticated():
@@ -1487,6 +1540,13 @@ class App(BaseHTTPRequestHandler):
                 self.messages_redirect(event="reset-changed")
             else:
                 self.messages_redirect(reset=count)
+        elif action == "raffle":
+            number = form.get("round", [""])[0]
+            if not re.fullmatch(r"[1-9][0-9]{0,17}", number):
+                self.respond(400)
+                return
+            result = draw_winner(int(number))
+            self.respond(303, headers={"Location": "/admin/raffle?result=" + result})
         elif action == "send-notices":
             stage = form.get("stage", [""])[0]
             if stage not in STAGES:

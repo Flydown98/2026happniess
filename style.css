@@ -404,3 +404,9 @@ select {
 .person-fields dt { font-size: .82rem; font-weight: 700; color: var(--muted); margin-bottom: .45rem; }
 .person-fields dd { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; font-size: .9rem; }
 .person-fields button { padding: .4rem .65rem; min-height: 38px; }
+
+.raffle-panel { background: white; border: 1px solid var(--line); border-radius: 16px; padding: clamp(1rem, 4vw, 2rem); }
+.raffle-panel form { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; margin: 1.3rem 0; }
+.raffle-panel ul { list-style: none; padding: 0; }
+.raffle-panel li { display: flex; flex-wrap: wrap; gap: .7rem; align-items: baseline; border-top: 1px solid var(--line); padding: .8rem 0; }
+.raffle-panel small { color: var(--muted); }

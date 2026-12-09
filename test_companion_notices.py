@@ -166,3 +166,27 @@ class CompanionNotices(TestCase):
                     ready = [row for row in app.notice_rows(db, stage) if not app.notice_problem(row, stage)]
                 self.assertEqual([row["phone"] for row in ready], ["01000000002"])
                 self.assertEqual(app.queue_notices(stage, app.notice_snapshot(stage, ready), ""), 1)
+
+    def test_edit_phone_updates_same_participant(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(app, "DB", Path(folder)/"db"):
+            app.init_database()
+            app.import_participants([("동명", "01000000001", "기타", True), ("동명", "01000000002", "기타", True)])
+            app.record_on_site("arrive", 1)
+            with app.database() as db:
+                ticket = app.ticket_path(db, 1)
+            handler = Mock()
+            form = {"category": ["기타"], "meal_eligible": ["대상"], "phone": ["010-0000-0003"]}
+            app.App.participant_edit(handler, "1", form)
+            handler.admin_redirect.assert_called_once()
+            form["phone"] = ["01000000002"]
+            app.App.participant_edit(handler, "1", form)
+            self.assertIn("이미 등록", handler.render.call_args.args[1])
+            with app.database() as db:
+                row = db.execute("SELECT * FROM applications WHERE id=1").fetchone()
+                self.assertEqual(row["phone"], "01000000003")
+                self.assertTrue(row["arrived_at"])
+                self.assertEqual(app.ticket_path(db, 1), ticket)
+            form["phone"] = [""]
+            app.App.participant_edit(handler, "1", form)
+            with app.database() as db:
+                self.assertEqual(db.execute("SELECT phone FROM applications WHERE id=1").fetchone()[0], "")

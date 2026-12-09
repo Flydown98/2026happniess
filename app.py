@@ -1433,27 +1433,42 @@ class App(BaseHTTPRequestHandler):
             self.render("참가자를 찾을 수 없습니다", '<p><a href="/admin">참가자 명단</a></p>', 404, layout="dashboard")
             return
         error = ""
+        phone = person["phone"]
+        selected = "" if person["companion_id"] is None else str(person["companion_id"])
         category = person["category"] or ""
         meal = "대상" if person["meal_eligible"] else "미대상"
         if form is not None:
             category = form.get("category", [""])[0]
             meal = form.get("meal_eligible", [""])[0]
+            phone = form.get("phone", [phone])[0]
+            selected = form.get("companion", [""])[0]
             try:
+                _, normalized_phone = participant(person["name"], phone, phone_optional=True)
                 options = participant_options(category, meal)
             except ValueError as problem:
                 error = str(problem)
             else:
-                selected = form.get("companion", [""])[0]
                 with database() as db:
                     db.execute("BEGIN IMMEDIATE")
                     valid = selected in ("", "0", str(UNLINKED_COMPANION)) or (re.fullmatch(r"[1-9][0-9]{0,17}", selected) and
                         db.execute("""SELECT 1 FROM applications WHERE id=? AND id!=? AND category='복지관 이용인'
                                    AND canceled_at IS NULL""", (selected, person_id)).fetchone())
-                    if valid:
-                        db.execute("UPDATE applications SET category=?, meal_eligible=? WHERE id=?", (*options, person_id))
-                        db.execute("UPDATE applications SET companion_id=? WHERE id=?", (int(selected) if selected else None, person_id))
-                    else:
+                    current = db.execute("SELECT phone FROM applications WHERE id=?", (person_id,)).fetchone()
+                    if not current or current["phone"] != form.get("original_phone", [person["phone"]])[0]:
+                        error = "명단이 변경되었습니다. 참가자 정보를 다시 열어 주세요."
+                    elif not valid:
                         error = "선택한 이용인의 등록 상태를 확인해 주세요."
+                    elif db.execute("SELECT 1 FROM applications WHERE name=? AND phone=? AND id!=?",
+                                    (person["name"], normalized_phone, person_id)).fetchone():
+                        error = "같은 이름과 휴대전화 번호로 이미 등록된 참가자입니다."
+                    else:
+                        db.execute("""UPDATE applications SET phone=?, category=?, meal_eligible=?, companion_id=?
+                            WHERE id=?""", (normalized_phone, *options, int(selected) if selected else None, person_id))
+                        if not normalized_phone and current["phone"]:
+                            db.execute("""UPDATE applications SET status=CASE WHEN ticket_attempt_at IS NULL
+                                THEN 'new' ELSE 'unknown' END WHERE id=? AND status='queued'""", (person_id,))
+                            db.execute("""UPDATE applications SET arrival_status='new' WHERE id=?
+                                AND arrival_status='queued'""", (person_id,))
                 if not error:
                     if from_receipt:
                         self.messages_redirect(stage="receipt")
@@ -1465,7 +1480,7 @@ class App(BaseHTTPRequestHandler):
                 AND id!=? AND (canceled_at IS NULL OR id=?) ORDER BY name,phone""", (person_id, person["companion_id"])).fetchall()
         choices = [("", "미지정"), ("0", "단독 참석"), (str(UNLINKED_COMPANION), "동반 참석 (동반자 이름 미입력)")]
         choices.extend((str(g["id"]), f"동반 · {g['name']} · {g['phone']}" + (" (참여 취소)" if g["canceled_at"] else "")) for g in guests)
-        value = str(person["companion_id"])
+        value = selected
         companion_options = "".join(f'<option value="{key}"{" selected" if key == value else ""}>{escape(label)}</option>' for key, label in choices)
         feedback = f'<p class="notice" role="alert">{escape(error)}</p>' if error else ""
         self.render("참가자 정보 수정", f"""
@@ -1473,7 +1488,10 @@ class App(BaseHTTPRequestHandler):
               <input type="hidden" name="csrf" value="{csrf}">
               <input type="hidden" name="id" value="{person['id']}">
               <input type="hidden" name="from" value="{'receipt' if from_receipt else 'roster'}">
-              <div><h2>{escape(person['name'])}</h2><p>{escape(person['phone'])}</p></div>
+              <input type="hidden" name="original_phone" value="{escape(person['phone'])}">
+              <h2>{escape(person['name'])}</h2>
+              <label>휴대전화 번호 (선택)<input name="phone" type="tel" maxlength="20" value="{escape(phone)}"
+                placeholder="010-1234-5678"></label><small>번호를 비워 두면 알림톡 발송 대상에서 제외됩니다.</small>
               {participant_option_fields(category, meal)}
               <label>참석 형태<select name="companion">{companion_options}</select></label>
               {feedback}
@@ -1803,7 +1821,8 @@ class App(BaseHTTPRequestHandler):
     def urlencoded_form(self):
         if self.headers.get_content_type() != "application/x-www-form-urlencoded":
             raise ValueError
-        return parse_qs(self.form_body(4096).decode(), max_num_fields=8)
+        return parse_qs(self.form_body(4096).decode(), max_num_fields=8,
+                        keep_blank_values=urlsplit(self.path).path == "/admin/participants/edit")
 
     def do_POST(self):
         path = urlsplit(self.path).path

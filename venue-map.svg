@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="720" height="660" viewBox="145 -30 720 660" role="img" aria-labelledby="title desc" font-family="Noto Sans CJK KR, Malgun Gothic, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" width="936" height="866" viewBox="0 0 936 866" role="img" aria-labelledby="title desc" font-family="Noto Sans CJK KR, Malgun Gothic, sans-serif">
 <title id="title">남양주체육문화센터 실내체육관 진입 약도</title>
 <desc id="desc">남서쪽 입구에서 체육관 서편을 지나거나 북동쪽 입구에서 종합운동장 동편과 남편을 돌아오세요. 운동장 북서쪽의 X 표시 길은 체육관으로 연결되지 않습니다. P는 공영주차장 위치이며 행사 주차 가능 구역은 추후 안내합니다.</desc>
 <defs>
@@ -6,11 +6,44 @@
   <path id="east" d="M666 103 Q642 126 626 162 Q612 198 639 221 Q650 232 681 249 Q700 258 703 279 Q719 345 720 391 Q720 427 699 457 Q684 486 647 490 L611 494 Q604 494 593 483 Q575 469 550 462 Q514 451 519 426 L525 416"/>
   <g id="p"><circle r="12" fill="#326385" stroke="white" stroke-width="2"/><text y="6" text-anchor="middle" fill="white" font-size="17" font-family="sans-serif" font-weight="bold">P</text></g>
 </defs>
-<rect x="145" y="-30" width="720" height="660" fill="#f7f3ea"/>
+<!-- Neighbourhood blocks follow the extent and orientation of the supplied map. -->
+<rect width="936" height="866" fill="#f4f1e9"/>
+<g fill="#e4e9d7">
+ <path d="M0 337L181 326 189 446 150 465 124 621 76 708 0 718Z"/>
+ <path d="M146 545Q161 452 215 461L342 474 327 735 86 737Z"/>
+ <path d="M0 740L73 730 119 770H0Z"/>
+</g>
+<g stroke="#dbd5ca" stroke-width="1.5" fill="#e9e4db">
+ <path d="M29 21L180 0H218L228 128 154 155 80 144Z"/>
+ <path d="M23 194L149 171 240 175 290 302 42 313Z"/>
+ <path d="M205 336L312 323 317 438 204 443Z"/>
+ <path d="M380 534L647 528 708 551 668 747 365 737Z"/>
+ <path d="M611 0H748L738 67 675 85Z"/>
+ <path d="M765 109L936 104V145L837 164 771 217 692 200Z"/>
+ <path d="M760 282L850 229 936 235V393L764 399Z"/>
+</g>
+<g fill="none" stroke="#fffdf9" stroke-linecap="round" stroke-linejoin="round">
+ <path stroke-width="17" d="M27 -12L91 143 139 162 248 153 M-10 200L90 174 139 162 M15 212L35 313Q39 329 57 328L307 313 355 297 M246 146Q270 97 320 67L430 15 486 -8 M340 455Q350 536 338 637L330 770 M-10 503L134 493Q160 486 181 469L218 457 350 459 M360 741L660 752 733 766 M854 84L948 96 M934 156Q854 153 813 194L749 254 M747 416L840 411 937 428"/>
+ <path stroke-width="7" d="M26 206L94 198 120 233 181 201 245 196 M64 283L104 245 137 262 195 234 269 265 M403 559L483 608 536 580 588 606 650 566 M383 646L464 626 535 658 615 625 690 641 M404 713L475 664 532 702 604 671 661 687"/>
+</g>
+<g fill="#d6d0c5" stroke="#f8f6f0" stroke-width="2">
+ <path d="M49 201l40 -12 4 12 -40 12z M105 208l30 -15 6 11 -30 16z M153 195l34 -9 4 13 -35 8z M204 202l27 -4 3 12 -27 5z M54 256l27 -19 8 10 -28 19z M126 282l32 -17 6 12 -32 17z M206 263l29 -14 7 12 -31 14z"/>
+ <path d="M396 564l34 -13 5 12 -34 13z M463 575l35 -17 6 13 -34 16z M527 568l31 -14 6 12 -31 15z M584 564l32 10 -4 13 -32 -12z M410 620l38 -15 5 13 -37 14z M490 623l30 -15 7 12 -30 16z M557 624l35 -16 5 12 -35 16z M409 688l30 -15 7 13 -29 15z M504 680l33 -13 5 13 -33 13z M587 706l35 -16 6 13 -36 16z"/>
+</g>
+<g text-anchor="middle" fill="#545c54" font-size="17">
+ <text x="153" y="71">경기남양주<tspan x="153" dy="21">아동보호전문기관</tspan></text>
+ <text x="152" y="236">다산신도시센트럴<tspan x="152" dy="22">에일린의뜰</tspan></text>
+ <text x="259" y="384">지금고등학교<tspan x="259" dy="19" font-size="14">(2027년 예정)</tspan></text>
+ <text x="245" y="572">다산지금<tspan x="245" dy="21">공공주택지구</tspan></text>
+ <text x="532" y="645">신안인스빌 퍼스트리버</text>
+ <text x="152" y="319" font-size="14">다산지금로76번길</text>
+ <text x="540" y="748" font-size="14">다산지금로123번길</text>
+ <text x="337" y="595" transform="rotate(-88 337 595)" font-size="14">다산지금로</text>
+</g>
 <path d="M251 107 Q384 16 500 -8 Q572 -12 622 57 L677 109 L631 178 L741 274 L744 421 Q740 495 693 515 Q549 550 380 512 L328 333Z" fill="#dce6d8"/>
 <g fill="none" stroke="#fffdf8" stroke-width="17">
   <path d="M197 -30 Q192 75 245 138 L322 329 Q350 411 354 470 L331 541"/>
-  <path d="M145 448 L340 460 L393 455"/><path d="M508 -30 Q594 -4 666 103 Q724 83 865 99"/>
+  <path d="M203 458 L340 460 L393 455"/><path d="M508 -30 Q594 -4 666 103 Q724 83 865 99"/>
   <path d="M628 177 Q667 119 726 111"/>
   <path d="M626 170 Q608 215 588 257 Q572 291 531 314"/>
   <use href="#west"/><use href="#east"/>
@@ -22,6 +55,19 @@
 <g stroke="#edf2e8" fill="none" stroke-width="2">
  <path d="M379 116 L501 85 L518 160 L397 190Z M442 100 L459 176"/>
  <rect x="605" y="285" width="69" height="107" rx="2" transform="rotate(-13 640 338)"/>
+</g>
+<g fill="#cbdcc5" stroke="#adbea7" stroke-width="2">
+ <path d="M285 115Q310 67 351 55L375 126Q369 163 330 168Q296 165 285 140Z"/>
+ <path d="M371 53L402 42 422 98 388 108Z M326 209L399 192 409 239 339 252Z"/>
+ <ellipse cx="478" cy="360" rx="22" ry="16"/><circle cx="417" cy="413" r="18"/>
+ <path d="M615 443L675 433 681 456 621 469Z"/>
+</g>
+<g fill="#e5ecee" stroke="#b1c5cc" stroke-width="1.5">
+ <path d="M422 250L468 240 489 310 438 323Z"/>
+ <path d="M467 395L502 385 508 405 473 415Z"/>
+</g>
+<g fill="none" stroke="#b1c5cc" stroke-width="2">
+ <path d="M433 253L451 316 M443 250L461 313 M454 247L473 309"/>
 </g>
 <path d="M496 351 Q525 336 568 338 L586 401 Q565 423 533 421 L507 404Z" fill="#dbc2ad" stroke="#ba967c" stroke-width="2"/>
 <g fill="none" stroke="#8a4138" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"><use href="#east"/><use href="#west"/><path d="M530 330 L541 335 L545 323 M514 418 L525 416 L529 428"/></g>
@@ -38,8 +84,8 @@
 <path d="M580 250 L557 228 L500 228" fill="none" stroke="#aa3d34" stroke-width="1.5"/>
 <text x="552" y="221" text-anchor="end" fill="#803a32" font-weight="bold" font-size="16">체육관 연결 없음</text>
 <use href="#p" x="542" y="27"/><use href="#p" x="457" y="281"/><use href="#p" x="720" y="287"/><use href="#p" x="490" y="402"/><use href="#p" x="509" y="444"/><use href="#p" x="675" y="493"/>
-<rect x="145" y="537" width="720" height="93" fill="#fffdf8"/>
-<path d="M174 564 H211" stroke="#8a4138" stroke-width="5"/><text x="223" y="570" fill="#493035" font-size="19">체육관 진입 경로</text>
-<use href="#p" x="451" y="564"/><text x="475" y="570" fill="#263e36" font-size="19">공영주차장 위치</text>
-<text x="174" y="607" fill="#53615c" font-size="17">행사 당일 주차 가능 구역은 추후 안내합니다.</text>
+<rect x="0" y="770" width="936" height="96" fill="#fffdf8"/>
+<path d="M48 804 H89" stroke="#8a4138" stroke-width="5"/><text x="105" y="810" fill="#493035" font-size="19">체육관 진입 경로</text>
+<use href="#p" x="486" y="804"/><text x="510" y="810" fill="#263e36" font-size="19">공영주차장 위치</text>
+<text x="48" y="845" fill="#53615c" font-size="17">행사 당일 주차 가능 구역은 추후 안내합니다.</text>
 </svg>

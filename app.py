@@ -43,6 +43,7 @@ def solapi_credentials(prefix):
 STAGES = {"receipt": "접수완료", "reminder": "전날 안내"}
 NOTICE_KEYS = {f"{stage}_{mode}": f"{stage}_{mode}_TEMPLATE_ID".upper()
                for stage in STAGES for mode in ("solo", "paired")}
+NOTICE_KEYS["receipt_common"] = "RECEIPT_TEMPLATE_ID"
 
 
 NOTICE_NAV = """<nav class="admin-tabs" aria-label="알림톡 종류"><a href="/admin/messages">참가권·도착</a>
@@ -195,6 +196,8 @@ def init_database():
         db.execute("""CREATE TABLE IF NOT EXISTS reminder_schedule (
             id INTEGER PRIMARY KEY CHECK(id=1), due INTEGER NOT NULL, state TEXT NOT NULL,
             version TEXT NOT NULL, queued INTEGER NOT NULL DEFAULT 0)""")
+        if "variant" not in {r["name"] for r in db.execute("PRAGMA table_info(notices)")}:
+            db.execute("ALTER TABLE notices ADD COLUMN variant TEXT")
         if "expires_at" not in {r["name"] for r in db.execute("PRAGMA table_info(notices)")}:
             db.execute("ALTER TABLE notices ADD COLUMN expires_at INTEGER")
         db.execute("UPDATE notices SET status='unknown' WHERE status='sending'")
@@ -451,28 +454,39 @@ def notice_rows(db, stage):
         n.status AS delivery, n.code AS notice_code FROM applications a
         LEFT JOIN applications g ON g.id=a.companion_id AND g.category='복지관 이용인'
         LEFT JOIN notices n ON n.person_id=a.id AND n.stage=?
-        WHERE a.category='활동지원사' ORDER BY a.name, a.phone""", (stage,)).fetchall()
+        WHERE (?='receipt' OR a.category='활동지원사') ORDER BY a.name, a.phone""", (stage, stage)).fetchall()
 
 
 def notice_variant(stage, companion):
     return stage + ("_paired" if companion else "_solo")
 
 
-def notice_problem(row, stage):
+def selected_notice_variant(row, stage):
+    if stage == "receipt" and (row["companion_id"] is None or provider_for(row["category"], "receipt_common")):
+        return "receipt_common"
+    return notice_variant(stage, row["companion_id"])
+
+
+def notice_problem(row, stage, variant=None):
     if row["canceled_at"]:
         return "참여 취소"
+    if account_for(row["category"]) is None:
+        return "비용 부담 계정을 위한 구분 등록 필요"
+    variant = variant or selected_notice_variant(row, stage)
+    if variant == "receipt_common":
+        return "" if provider_for(row["category"], variant) else "공통 접수완료 템플릿 설정 필요"
     companion = row["companion_id"]
     if companion is None:
         return "참석 형태 미지정"
     if companion and (not row["guest"] or row["guest_canceled"]):
         return "동반 이용인 확인 필요"
-    if not provider_for(activity_category, notice_variant(stage, companion)):
+    if not provider_for(row["category"], variant):
         return "템플릿 설정 필요"
     return ""
 
 
 def notice_snapshot(stage, rows):
-    return signature(repr((stage, account_for(activity_category), [(r["id"], r["companion_id"]) for r in rows])))
+    return signature(repr((stage, [(r["id"], r["companion_id"], account_for(r["category"]), selected_notice_variant(r, stage)) for r in rows])))
 
 
 def queue_notices(stage, expected, person_id):
@@ -489,11 +503,11 @@ def queue_notices(stage, expected, person_id):
 
 
 def enqueue_notices(db, stage, rows, expires_at=None):
-    db.executemany("""INSERT INTO notices(person_id,stage,companion_id,account,status,expires_at)
-            VALUES(?,?,?,?,'queued',?) ON CONFLICT(person_id,stage) DO UPDATE SET
-            status='queued', expires_at=excluded.expires_at, companion_id=excluded.companion_id, account=excluded.account, reference=NULL, code=NULL
+    db.executemany("""INSERT INTO notices(person_id,stage,companion_id,account,status,expires_at,variant)
+            VALUES(?,?,?,?,'queued',?,?) ON CONFLICT(person_id,stage) DO UPDATE SET
+            status='queued', expires_at=excluded.expires_at, variant=excluded.variant, companion_id=excluded.companion_id, account=excluded.account, reference=NULL, code=NULL
             WHERE notices.status='failed'""",
-            [(r["id"], stage, r["companion_id"], account_for(activity_category), expires_at) for r in rows])
+            [(r["id"], stage, r["companion_id"] or 0, account_for(r["category"]), expires_at, selected_notice_variant(r, stage)) for r in rows])
 
 
 REMINDER_DAY = CHECK_IN_OPENS_AT.replace(hour=0) - timedelta(days=1)
@@ -553,17 +567,19 @@ def issue_notice():
         if not job:
             return False
         key = (job["person_id"], job["stage"])
-        problem = notice_problem(job, job["stage"])
+        variant = job["variant"] or notice_variant(job["stage"], job["companion_id"])
+        problem = notice_problem(job, job["stage"], variant)
         if job["expires_at"] and time.time() >= job["expires_at"]:
             problem = "전날 안내 예약 기한 종료"
-        if (problem or job["category"] != activity_category or job["current_guest"] != job["companion_id"]
-                or account_for(activity_category) != job["account"]):
+        changed_type = variant != "receipt_common" and job["current_guest"] != job["companion_id"]
+        if (problem or changed_type or (job["stage"] == "reminder" and job["category"] != activity_category)
+                or account_for(job["category"]) != job["account"]):
             db.execute("UPDATE notices SET status='failed',code=? WHERE person_id=? AND stage=?",
                        (problem or "대상 정보 변경", *key))
             return True
         path = ticket_path(db, job["person_id"])
         db.execute("UPDATE notices SET status='sending' WHERE person_id=? AND stage=?", key)
-    service = providers[job["account"]][notice_variant(job["stage"], job["companion_id"])]
+    service = providers[job["account"]][variant]
     try:
         result = service.send_alimtalk(job["phone"], {"#{이름}": job["name"], "#{참가토큰}": path.rsplit("/", 1)[1]})
     except Exception as error:
@@ -579,7 +595,7 @@ def refresh_notices():
     with database() as db:
         pending = db.execute("SELECT * FROM notices WHERE status='pending'").fetchall()
     for job in pending:
-        service = providers.get(job["account"], {}).get(notice_variant(job["stage"], job["companion_id"]))
+        service = providers.get(job["account"], {}).get(job["variant"] or notice_variant(job["stage"], job["companion_id"]))
         if not service:
             continue
         try:
@@ -918,6 +934,7 @@ class App(BaseHTTPRequestHandler):
                 <input type="hidden" name="id" value="{person_id}">
                 <input type="hidden" name="snapshot" value="{notice_snapshot(stage, targets)}">
                 {confirmation}<button>{label}</button></form>"""
+        person_heading = "참가자" if stage == "receipt" else "활동지원사"
         records = []
         for row in rows:
             state = labels.get(row["delivery"], "발송 전")
@@ -926,18 +943,19 @@ class App(BaseHTTPRequestHandler):
             if not problem and row["delivery"] in (None, "failed"):
                 action = send_form([row], "다시 발송" if row["delivery"] else "한 명 발송", row["id"])
             companion = row["guest"] or ("단독" if row["companion_id"] == 0 else "미지정")
-            records.append(f"""<tr><td data-label="활동지원사">{escape(row['name'])}</td>
+            records.append(f"""<tr><td data-label="{person_heading}">{escape(row['name'])}</td>
                 <td data-label="전화번호">{escape(row['phone'])}</td><td data-label="동반 이용인">{escape(companion)}</td>
                 <td data-label="발송 상태">{state}<small>{escape(problem or row['notice_code'] or '')}</small>{action}</td></tr>""")
         bulk = send_form(ready, f"미발송 {len(ready)}명에게 {STAGES[stage]} 발송") if ready else "현재 발송할 미발송 대상이 없습니다."
         paired = sum(bool(r["companion_id"]) for r in ready)
+        summary = f"발송 가능 {len(ready)}명" if stage == "receipt" else f"단독 {len(ready)-paired}명 · 동반 {paired}명"
         feedback = f'<p role="status">{escape(notice)}</p>' if notice else ""
         self.render(STAGES[stage] + " 알림톡", f"""
             {NOTICE_NAV}{feedback}
             {self.reminder_schedule_panel() if stage == "reminder" else ""}
-            <div id="live-notice-queue" data-live><p>단독 {len(ready)-paired}명 · 동반 {paired}명</p>{bulk}</div>
-            <div class="table-wrap"><table><thead><tr><th>활동지원사</th><th>전화번호</th><th>동반 이용인</th><th>발송 상태</th></tr></thead>
-            <tbody id="live-notices" data-live>{''.join(records) or '<tr><td colspan="4">등록된 활동지원사가 없습니다.</td></tr>'}</tbody>
+            <div id="live-notice-queue" data-live><p>{summary}</p>{bulk}</div>
+            <div class="table-wrap"><table><thead><tr><th>{person_heading}</th><th>전화번호</th><th>동반 이용인</th><th>발송 상태</th></tr></thead>
+            <tbody id="live-notices" data-live>{''.join(records) or '<tr><td colspan="4">표시할 참가자가 없습니다.</td></tr>'}</tbody>
             </table></div>""", layout="dashboard")
 
     def show_raffle(self, result="", reveal="", demo=False):

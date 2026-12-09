@@ -119,3 +119,5 @@ docker run -d --name happiness-tickets --restart unless-stopped \
 | 전날 안내 동반 | SOLAPI_REMINDER_PAIRED_TEMPLATE_ID |
 
 활동지원사 비용 분리 모드에서는 위 변수명의 `SOLAPI_`를 `SOLAPI_ACTIVITY_`로 바꾸고 활동지원사 계정에 승인된 템플릿 ID를 넣습니다.
+
+접수완료는 전체 등록 명단을 대상으로 합니다. 동반·단독 문구가 없는 승인 공통 템플릿을 `SOLAPI_RECEIPT_TEMPLATE_ID`에 설정하면 참석 형태 미지정도 발송할 수 있습니다. 비용 분리 시 활동지원사 계정에는 `SOLAPI_ACTIVITY_RECEIPT_TEMPLATE_ID`를 설정합니다. 공통 템플릿이 없는 계정은 참석 형태가 지정된 사람에게 기존 접수완료 템플릿을 사용합니다. 전날 안내의 대상과 예약 조건은 기존과 같습니다.

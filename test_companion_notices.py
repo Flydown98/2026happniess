@@ -112,3 +112,29 @@ class CompanionNotices(TestCase):
                     service.send_alimtalk.return_value = ("pending", "ref", "2000")
                     self.assertTrue(app.issue_notice())
                     self.assertEqual(service.send_alimtalk.call_args.args[0], phone)
+
+    def test_inline_guest_registration_and_separate_meal(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(app, "DB", Path(folder)/"db"):
+            app.init_database()
+            workbook = load_workbook(BytesIO(roster_template()))
+            workbook.active.append(["참가자", "01000000001", "근로지원인", "미대상", None,
+                                    "이용인", "01000000002", "대상"])
+            data = BytesIO()
+            workbook.save(data)
+            entries, _, _ = read_roster(data.getvalue())
+            self.assertEqual(app.import_participants(entries, count_duplicates=True), (2, 0, 0))
+            self.assertEqual(app.import_participants(entries, count_duplicates=True), (0, 0, 1))
+            with app.database() as db:
+                owner, guest = db.execute("SELECT * FROM applications ORDER BY id").fetchall()
+                self.assertEqual(owner["companion_id"], guest["id"])
+                token = app.ticket_path(db, owner["id"]).split("/")[-1]
+            self.assertFalse(app.record_on_site("meal", guest["id"], companion_ticket=token))
+            self.assertTrue(app.record_on_site("arrive", guest["id"], companion_ticket=token))
+            self.assertTrue(app.record_on_site("meal", guest["id"], companion_ticket=token))
+            self.assertFalse(app.record_on_site("meal", guest["id"]))
+            with app.database() as db:
+                self.assertEqual(tuple(db.execute("SELECT arrived_at,meal_at FROM applications WHERE id=?",
+                                                  (owner["id"],)).fetchone()), (None, None))
+                db.execute("UPDATE applications SET companion_id=NULL WHERE id=?", (owner["id"],))
+            self.assertTrue(app.record_on_site("cancel-meal", guest["id"]))
+            self.assertFalse(app.record_on_site("meal", guest["id"], companion_ticket=token))

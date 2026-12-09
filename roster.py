@@ -13,6 +13,7 @@ INVALID_CELL_TEXT = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
 LEGACY_HEADERS = ("이름", "휴대전화 번호")
 HEADERS = (*LEGACY_HEADERS, "구분", "도시락 수령 대상")
 LINK_HEADERS = (*HEADERS, "참석 형태", "동반 이용인 이름", "동반 이용인 휴대전화")
+COMPANION_HEADERS = (*LINK_HEADERS, "동반 이용인 도시락 대상")
 UNLINKED_COMPANION = -1
 CATEGORIES = ("활동지원사", "맞춤형지원사", "근로지원인", "복지관 이용인", "기타")
 MEAL_OPTIONS = {"대상": True, "미대상": False}
@@ -52,11 +53,11 @@ def read_roster(data):
         try:
             sheet = workbook.active
             sheet.reset_dimensions()
-            rows = sheet.iter_rows(min_col=1, max_col=7)
+            rows = sheet.iter_rows(min_col=1, max_col=8)
             header = next(rows, ())
             actual = tuple(str(cell.value or "").strip() for cell in header)
-            legacy = actual == (*LEGACY_HEADERS, "", "", "", "", "")
-            if not legacy and actual not in ((*HEADERS, "", "", ""), LINK_HEADERS):
+            legacy = actual == (*LEGACY_HEADERS, "", "", "", "", "", "")
+            if not legacy and actual not in ((*HEADERS, "", "", "", ""), (*LINK_HEADERS, ""), COMPANION_HEADERS):
                 raise ValueError("엑셀 첫 행의 제목이 양식과 다릅니다. 관리자 화면에서 양식을 내려받아 주세요.")
             participants = []
             seen = set()
@@ -66,7 +67,7 @@ def read_roster(data):
                     raise ValueError(f"파일 한 개에 최대 {MAX_ROWS}명까지 등록할 수 있습니다.")
                 if all(cell.value is None for cell in cells):
                     continue
-                name, phone, category, meal, mode, guest, number_cell = cells
+                name, phone, category, meal, mode, guest, number_cell, guest_meal = cells
                 try:
                     if any(cell.data_type == "f" for cell in cells):
                         raise ValueError("수식 대신 값을 입력해 주세요.")
@@ -74,14 +75,18 @@ def read_roster(data):
                     options = (None, True) if legacy else participant_options(category.value, meal.value)
                     link = ()
                     if any(c.value is not None for c in cells[4:]):
-                        if actual != LINK_HEADERS:
+                        if actual not in ((*LINK_HEADERS, ""), COMPANION_HEADERS):
                             raise ValueError("동반자 설정은 새 양식의 참가자 행에 입력해 주세요.")
+                        if guest_meal.value is not None and (actual != COMPANION_HEADERS or guest.value is None or guest_meal.value not in MEAL_OPTIONS):
+                            raise ValueError("동반 이용인의 이름·번호와 도시락 대상 또는 미대상을 입력하세요.")
                         if mode.value == "동반" and guest.value is None and number_cell.value is None:
                             link = ("동반",)
-                        elif mode.value == "동반":
+                        elif mode.value in (None, "동반") and (guest.value is not None or number_cell.value is not None):
                             if guest.value is None or number_cell.value is None:
                                 raise ValueError("동반 이용인 이름과 휴대전화 번호를 함께 입력하거나 두 칸 모두 비워 주세요.")
                             link = ("동반", *participant(guest.value, number_cell.value))
+                            if guest_meal.value is not None:
+                                link += (MEAL_OPTIONS[guest_meal.value],)
                         elif mode.value == "단독" and guest.value is None and number_cell.value is None:
                             link = ("단독",)
                         else:
@@ -106,21 +111,21 @@ def roster_template():
     workbook = Workbook()
     sheet = workbook.active
     sheet.title = "참가자 명단"
-    sheet.append(LINK_HEADERS)
+    sheet.append(COMPANION_HEADERS)
     sheet.column_dimensions["A"].width = 22
     sheet.column_dimensions["B"].width = 26
     sheet.column_dimensions["B"].number_format = "@"
     sheet.column_dimensions["C"].width = 22
     sheet.column_dimensions["D"].width = 22
-    for column in "EFG":
+    for column in "EFGH":
         sheet.column_dimensions[column].width = 24
     sheet.column_dimensions["G"].number_format = "@"
     mode_help = "모든 참가자 구분에서 단독 또는 동반을 선택할 수 있습니다. 동반자 정보 없이 동반만 선택해도 됩니다."
-    link_help = "등록된 복지관 이용인과 연결할 때만 이름과 휴대전화 번호를 함께 입력하세요."
+    link_help = "이름과 휴대전화 번호를 함께 입력하면 자동 연결됩니다. 새 이용인은 H열에서 도시락 대상 여부도 선택하세요."
     sheet["E1"].comment = Comment(mode_help, "참가자 관리")
     for column in ("F1", "G1"):
         sheet[column].comment = Comment(link_help, "참가자 관리")
-    for column, options in (("C", CATEGORIES), ("D", MEAL_OPTIONS), ("E", ("단독", "동반"))):
+    for column, options in (("C", CATEGORIES), ("D", MEAL_OPTIONS), ("E", ("단독", "동반")), ("H", MEAL_OPTIONS)):
         validation = DataValidation(type="list", formula1='"' + ",".join(options) + '"', showErrorMessage=True)
         if column == "E":
             validation.showInputMessage = True

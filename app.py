@@ -257,7 +257,7 @@ def init_database():
             db.execute(f"UPDATE applications SET {column} = 'unknown' WHERE {column} = 'sending'")
 
 
-def import_participants(entries, update_existing=False):
+def import_participants(entries, update_existing=False, *, count_duplicates=False):
     inserted = 0
     with database() as db:
         links = []
@@ -277,22 +277,35 @@ def import_participants(entries, update_existing=False):
                     changed.add((name, phone))
             if link and (inserted_row or update_existing):
                 links.append((name, phone, link, inserted_row))
+        primary_inserts = inserted
         for name, phone, link, new in links:
             companion = 0
             if list(link) == ["동반"]:
                 companion = UNLINKED_COMPANION
             elif link[0] == "동반":
-                guest = db.execute("""SELECT id FROM applications WHERE name=? AND phone=?
-                    AND category='복지관 이용인' AND canceled_at IS NULL""", link[1:]).fetchone()
-                if (name, phone) == tuple(link[1:]):
+                identity = tuple(link[1:3])
+                if (name, phone) == identity:
                     raise ValueError(f"{name}님은 본인을 동반 이용인으로 지정할 수 없습니다.")
-                if not guest:
-                    raise ValueError(f"{name}님의 동반 이용인을 찾을 수 없습니다. 이용인의 이름·번호·구분과 등록 여부를 확인하세요.")
-                companion = guest["id"]
+                guest = db.execute("SELECT * FROM applications WHERE name=? AND phone=?", identity).fetchone()
+                if guest is None:
+                    if len(link) != 4:
+                        raise ValueError(f"{identity[0]}님을 새로 등록하려면 동반 이용인 도시락 대상을 선택하세요.")
+                    companion = db.execute("""INSERT INTO applications(name,phone,ticket,category,meal_eligible)
+                        VALUES(?,?,?,'복지관 이용인',?) RETURNING id""",
+                        (*identity, secrets.token_hex(8).upper(), link[3])).fetchone()["id"]
+                    inserted += 1
+                else:
+                    if guest["category"] != "복지관 이용인" or guest["canceled_at"]:
+                        raise ValueError(f"{identity[0]}님의 등록 구분과 참여 취소 여부를 확인하세요.")
+                    if len(link) == 4 and link[3] != guest["meal_eligible"]:
+                        raise ValueError(f"{identity[0]}님의 도시락 여부가 명단과 다릅니다. 이용인 정보를 확인하거나 H열을 비워 주세요.")
+                    companion = guest["id"]
             modified = db.execute("""UPDATE applications SET companion_id=? WHERE name=? AND phone=?
                 AND companion_id IS NOT ?""", (companion, name, phone, companion)).rowcount
             if modified and not new:
                 changed.add((name, phone))
+    if count_duplicates:
+        return inserted, len(changed), len(entries) - primary_inserts - len(changed)
     return inserted, len(changed)
 
 
@@ -719,10 +732,17 @@ def check_in_open():
     return datetime.now(KST) >= CHECK_IN_OPENS_AT
 
 
-def record_on_site(action, application_id):
+def record_on_site(action, application_id, *, companion_ticket=None):
     with database() as db:
-        if action in ("arrive", "send-arrival"):
+        if companion_ticket or action in ("arrive", "send-arrival"):
             db.execute("BEGIN IMMEDIATE")
+        if companion_ticket:
+            linked = db.execute("""SELECT 1 FROM applications owner JOIN applications guest ON guest.id=owner.companion_id
+                WHERE owner.confirmation_token=? AND guest.id=? AND owner.canceled_at IS NULL
+                AND guest.category='복지관 이용인' AND guest.canceled_at IS NULL""", (companion_ticket, application_id)).fetchone()
+            if not linked:
+                return False
+        if action in ("arrive", "send-arrival"):
             person = db.execute("SELECT category FROM applications WHERE id = ?", (application_id,)).fetchone()
             if person is None:
                 return False
@@ -1277,7 +1297,7 @@ class App(BaseHTTPRequestHandler):
           <form action="/admin/import" method="post" enctype="multipart/form-data" class="application">
             <input type="hidden" name="csrf" value="{csrf}">
             <div class="panel-heading"><h3>엑셀 명단 등록</h3><a href="/admin/template.xlsx">등록용 빈 양식 ↓</a></div>
-            <p>모든 구분에서 단독 또는 동반을 선택할 수 있습니다. 동반자 정보는 비워도 됩니다. 복지관 이용인과 연결하려면 이용인도 명단에 등록하고, 참가자 행에 이용인 이름과 휴대전화 번호를 함께 입력하세요.</p>
+            <p>모든 구분에서 단독 또는 동반을 선택할 수 있습니다. 동반자 정보는 비워도 됩니다. F·G열에 이용인 이름과 휴대전화 번호를 입력하면 연결됩니다. 새 이용인은 H열에 도시락 대상 여부를 선택하면 별도 참가자로 함께 등록됩니다.</p>
             <label>명단 파일 <input type="file" name="roster" accept=".xlsx" required></label>
             <label class="check"><input type="checkbox" name="update_existing" value="yes"> 기존 참가자의 구분·도시락·입력한 동반 정보 업데이트</label>
             <button>엑셀 명단 등록</button>
@@ -1488,9 +1508,11 @@ class App(BaseHTTPRequestHandler):
         token = self.ticket_token(path)
         with database() as db:
             row = db.execute("""
-                SELECT name, phone, ticket, arrived_at, meal_at, meal_eligible, canceled_at
+                SELECT companion_id, name, phone, ticket, arrived_at, meal_at, meal_eligible, canceled_at
                 FROM applications WHERE confirmation_token = ?
             """, (token,)).fetchone()
+            guest = db.execute("""SELECT id,name,arrived_at,meal_eligible,meal_at FROM applications
+                WHERE id=? AND category='복지관 이용인' AND canceled_at IS NULL""", (row["companion_id"],)).fetchone() if row else None
         if row is None:
             self.render("참가권을 찾을 수 없습니다", "<p>받으신 링크를 다시 확인해 주세요.</p>", 404, layout="ticket")
             return
@@ -1518,6 +1540,23 @@ class App(BaseHTTPRequestHandler):
             next_step = f"참여 확인은 {CHECK_IN_OPENS_AT:%Y년 %m월 %d일} 오후 4시(한국시간)부터 가능합니다."
         action_layout = "ticket-actions" if meal_button else "ticket-actions single-step"
         title = "도착이 완료되었습니다!" if arrived else "행사 참가권"
+        guest_section = ""
+        if guest:
+            guest_id = guest["id"]
+            guest_proof = signature(f"onsite:{token}:guest:{guest_id}")
+            guest_arrived = bool(guest["arrived_at"])
+            guest_meal = ""
+            if guest["meal_eligible"]:
+                disabled = " disabled" if not guest_arrived or guest["meal_at"] else ""
+                label = "도시락 수령 완료" if guest["meal_at"] else "도시락 수령 확인"
+                guest_meal = f'<button name="step" value="meal"{disabled}>{label}</button>'
+            guest_section = f"""<section><h2>동반 이용인 · {escape(guest["name"])}님</h2>
+                <form action="{path}" method="post" class="ticket-actions">
+                <input type="hidden" name="guest" value="{guest_id}">
+                <input type="hidden" name="proof" value="{guest_proof}">
+                <button name="step" value="arrive"{" disabled" if before_open or guest_arrived else ""}>
+                {"참여 확인 완료" if guest_arrived else "참여 확인"}</button>{guest_meal}</form>
+                <p>{("도시락 수령 · " + kst(guest["meal_at"])) if guest["meal_at"] else "도시락 미수령" if guest["meal_eligible"] else "도시락 미대상"}</p></section>"""
         self.render(title, f"""
             <dl class="ticket-details">
               <div><dt>참가자</dt><dd>{escape(row['name'])}님</dd></div>
@@ -1533,7 +1572,7 @@ class App(BaseHTTPRequestHandler):
             <dl class="ticket-results">
               <div><dt>참여 확인</dt><dd>{kst(row['arrived_at'])}</dd></div>
               {meal_result}
-            </dl>
+            </dl>{guest_section}
         """, layout="ticket", invitation=True)
 
     def submit_ticket(self, path):
@@ -1554,7 +1593,12 @@ class App(BaseHTTPRequestHandler):
         if step not in ("arrive", "meal"):
             self.respond(400)
             return
-        if not hmac.compare_digest(proof.encode(), signature("onsite:" + token).encode()):
+        guest_id = form.get("guest", [""])[0]
+        if guest_id and not re.fullmatch(r"[1-9][0-9]{0,17}", guest_id):
+            self.respond(400)
+            return
+        proof_key = f"onsite:{token}:guest:{guest_id}" if guest_id else "onsite:" + token
+        if not hmac.compare_digest(proof.encode(), signature(proof_key).encode()):
             self.render("참가권을 다시 열어 주세요", f'<p>이 화면의 확인 요청이 만료되었습니다.</p><a href="{path}">최신 참가권 열기</a>', 403, layout="ticket")
             return
         with database() as db:
@@ -1563,7 +1607,7 @@ class App(BaseHTTPRequestHandler):
             self.confirmation(path)
             return
         if step != "arrive" or check_in_open():
-            record_on_site(step, row["id"])
+            record_on_site(step, int(guest_id) if guest_id else row["id"], companion_ticket=token if guest_id else None)
         self.respond(303, headers={"Location": path})
 
     def on_site_action(self, action, form):
@@ -1738,11 +1782,11 @@ class App(BaseHTTPRequestHandler):
             self.show_admin("엑셀 파일을 읽을 수 없습니다. 양식에 다시 저장해 주세요.", 400)
             return
         try:
-            inserted, updated = import_participants(entries, update_existing)
+            inserted, updated, skipped = import_participants(entries, update_existing, count_duplicates=True)
         except ValueError as error:
             self.show_admin(str(error), 400)
             return
-        self.admin_redirect(imported=inserted, updated=updated, duplicates=duplicates + len(entries) - inserted - updated)
+        self.admin_redirect(imported=inserted, updated=updated, duplicates=duplicates + skipped)
 
     def urlencoded_form(self):
         if self.headers.get_content_type() != "application/x-www-form-urlencoded":

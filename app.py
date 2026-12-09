@@ -37,13 +37,13 @@ account_labels = {"welfare": "복지관 계정", "activity": "활동지원사 �
 
 def solapi_credentials(prefix):
     suffixes = ("API_KEY", "API_SECRET", "SENDER", "PFID")
-    return [os.environ.get(prefix + suffix, "") for suffix in suffixes]
+    return [os.environ.get(prefix + suffix, "").strip() for suffix in suffixes]
 
 
 STAGES = {"receipt": "접수완료", "reminder": "전날 안내"}
 NOTICE_KEYS = {f"{stage}_{mode}": f"{stage}_{mode}_TEMPLATE_ID".upper()
                for stage in STAGES for mode in ("solo", "paired")}
-NOTICE_KEYS["receipt_common"] = "RECEIPT_TEMPLATE_ID"
+NOTICE_KEYS.update({stage + "_common": stage.upper() + "_TEMPLATE_ID" for stage in STAGES})
 
 
 NOTICE_NAV = """<nav class="admin-tabs" aria-label="알림톡 종류"><a href="/admin/messages">참가권·도착</a>
@@ -57,7 +57,7 @@ def load_solapi(prefix):
     return {
         arrival: Solapi(*values, template)
         for arrival, key in ((False, "TEMPLATE_ID"), (True, "ARRIVAL_TEMPLATE_ID"), *NOTICE_KEYS.items())
-        if (template := os.environ.get(prefix + key, ""))
+        if (template := os.environ.get(prefix + key, "").strip())
     }
 
 
@@ -67,6 +67,45 @@ test_credentials = solapi_credentials("SOLAPI_")
 test_provider = Solapi(*test_credentials, test_template) if test_template and all(test_credentials) else None
 if separate_activity and os.environ.get("SOLAPI_API_KEY") == os.environ.get("SOLAPI_ACTIVITY_API_KEY"):
     providers["activity"] = {}
+
+
+template_lock = threading.Lock()
+
+
+def template_prefix(account):
+    return "SOLAPI_ACTIVITY_" if account == "activity" else "SOLAPI_"
+
+
+def template_service(account, template):
+    credentials = solapi_credentials(template_prefix(account))
+    if account == "activity" and credentials[0] == solapi_credentials("SOLAPI_")[0]:
+        return None
+    return Solapi(*credentials, template) if all(credentials) else None
+
+
+def apply_notice_template(account, stage, template):
+    key = stage + "_common"
+    template = template or os.environ.get(template_prefix(account) + NOTICE_KEYS[key], "").strip()
+    configured = providers[account].copy()
+    configured.pop(key, None)
+    if template and (service := template_service(account, template)):
+        configured[key] = service
+    providers[account] = configured
+
+
+def save_notice_template(account, stage, template):
+    if stage not in STAGES or account not in (("welfare", "activity") if separate_activity else ("welfare",)):
+        raise ValueError("계정과 알림톡 종류를 확인해 주세요.")
+    if template and not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", template):
+        raise ValueError("솔라피 템플릿 상세에서 복사한 템플릿 ID를 입력하세요.")
+    with template_lock:
+        with database() as db:
+            if template:
+                db.execute("INSERT OR REPLACE INTO notice_templates(account,stage,template) VALUES(?,?,?)",
+                           (account, stage, template))
+            else:
+                db.execute("DELETE FROM notice_templates WHERE account=? AND stage=?", (account, stage))
+        apply_notice_template(account, stage, template)
 
 
 def account_for(category):
@@ -196,6 +235,10 @@ def init_database():
         db.execute("""CREATE TABLE IF NOT EXISTS reminder_schedule (
             id INTEGER PRIMARY KEY CHECK(id=1), due INTEGER NOT NULL, state TEXT NOT NULL,
             version TEXT NOT NULL, queued INTEGER NOT NULL DEFAULT 0)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS notice_templates (
+            account TEXT NOT NULL, stage TEXT NOT NULL, template TEXT NOT NULL, PRIMARY KEY(account, stage))""")
+        if "scope" not in {r["name"] for r in db.execute("PRAGMA table_info(reminder_schedule)")}:
+            db.execute("ALTER TABLE reminder_schedule ADD COLUMN scope TEXT NOT NULL DEFAULT 'activity'")
         if "variant" not in {r["name"] for r in db.execute("PRAGMA table_info(notices)")}:
             db.execute("ALTER TABLE notices ADD COLUMN variant TEXT")
         if "expires_at" not in {r["name"] for r in db.execute("PRAGMA table_info(notices)")}:
@@ -205,9 +248,10 @@ def init_database():
             UPDATE applications SET companion_id=NULL WHERE companion_id=OLD.id;
             DELETE FROM notices WHERE person_id=OLD.id;
         END""")
-        db.execute("""CREATE TRIGGER IF NOT EXISTS reset_companion AFTER UPDATE OF category ON applications
-            WHEN OLD.category IS NOT NEW.category BEGIN
-            UPDATE applications SET companion_id=NULL WHERE id=NEW.id OR companion_id=NEW.id;
+        db.execute("DROP TRIGGER IF EXISTS reset_companion")
+        db.execute("""CREATE TRIGGER reset_companion AFTER UPDATE OF category ON applications
+            WHEN OLD.category='복지관 이용인' AND OLD.category IS NOT NEW.category BEGIN
+            UPDATE applications SET companion_id=NULL WHERE companion_id=NEW.id;
         END""")
         for column in ("status", "arrival_status"):
             db.execute(f"UPDATE applications SET {column} = 'unknown' WHERE {column} = 'sending'")
@@ -238,6 +282,8 @@ def import_participants(entries, update_existing=False):
             if link[0] == "동반":
                 guest = db.execute("""SELECT id FROM applications WHERE name=? AND phone=?
                     AND category='복지관 이용인' AND canceled_at IS NULL""", link[1:]).fetchone()
+                if (name, phone) == tuple(link[1:]):
+                    raise ValueError(f"{name}님은 본인을 동반 이용인으로 지정할 수 없습니다.")
                 if not guest:
                     raise ValueError(f"{name}님의 동반 이용인을 찾을 수 없습니다. 이용인의 이름·번호·구분과 등록 여부를 확인하세요.")
                 companion = guest["id"]
@@ -454,7 +500,7 @@ def notice_rows(db, stage):
         n.status AS delivery, n.code AS notice_code FROM applications a
         LEFT JOIN applications g ON g.id=a.companion_id AND g.category='복지관 이용인'
         LEFT JOIN notices n ON n.person_id=a.id AND n.stage=?
-        WHERE (?='receipt' OR a.category='활동지원사') ORDER BY a.name, a.phone""", (stage, stage)).fetchall()
+        ORDER BY a.name, a.phone""", (stage,)).fetchall()
 
 
 def notice_variant(stage, companion):
@@ -462,8 +508,9 @@ def notice_variant(stage, companion):
 
 
 def selected_notice_variant(row, stage):
-    if stage == "receipt" and (row["companion_id"] is None or provider_for(row["category"], "receipt_common")):
-        return "receipt_common"
+    common = stage + "_common"
+    if row["companion_id"] is None or provider_for(row["category"], common):
+        return common
     return notice_variant(stage, row["companion_id"])
 
 
@@ -473,8 +520,8 @@ def notice_problem(row, stage, variant=None):
     if account_for(row["category"]) is None:
         return "비용 부담 계정을 위한 구분 등록 필요"
     variant = variant or selected_notice_variant(row, stage)
-    if variant == "receipt_common":
-        return "" if provider_for(row["category"], variant) else "공통 접수완료 템플릿 설정 필요"
+    if variant.endswith("_common"):
+        return "" if provider_for(row["category"], variant) else f"{account_labels[account_for(row['category'])]} 공통 {STAGES[stage]} 설정 또는 참석 형태 지정 필요"
     companion = row["companion_id"]
     if companion is None:
         return "참석 형태 미지정"
@@ -532,9 +579,9 @@ def change_reminder_schedule(clock, version, cancel=False):
         due = int(REMINDER_DAY.replace(hour=hour, minute=minute).timestamp())
         if due <= time.time():
             raise ValueError("이미 지난 시각입니다. 미래 시각을 선택하세요.")
-        if not any(provider_for(activity_category, notice_variant("reminder", paired)) for paired in (False, True)):
+        if not any(provider_for(category, "reminder_" + mode) for category in CATEGORIES for mode in ("common", "solo", "paired")):
             raise ValueError("전날 안내 템플릿을 먼저 연결해 주세요.")
-        db.execute("""INSERT OR REPLACE INTO reminder_schedule(id,due,state,version) VALUES(1,?,'waiting',?)""",
+        db.execute("""INSERT OR REPLACE INTO reminder_schedule(id,due,state,version,scope) VALUES(1,?,'waiting',?,'all')""",
                    (due, secrets.token_hex(12)))
     send_ready.set()
 
@@ -542,16 +589,18 @@ def change_reminder_schedule(clock, version, cancel=False):
 def process_due_reminder():
     with database() as db:
         now = time.time()
-        due_query = "SELECT 1 FROM reminder_schedule WHERE id=1 AND state='waiting' AND due<=?"
+        due_query = "SELECT scope FROM reminder_schedule WHERE id=1 AND state='waiting' AND due<=?"
         if not db.execute(due_query, (now,)).fetchone():
             return
         db.execute("BEGIN IMMEDIATE")
         now = time.time()
-        if not db.execute(due_query, (now,)).fetchone():
+        schedule = db.execute(due_query, (now,)).fetchone()
+        if not schedule:
             return
         rows = []
         if now < REMINDER_END:
-            rows = [r for r in notice_rows(db, "reminder") if not r["delivery"] and not notice_problem(r, "reminder")]
+            rows = [r for r in notice_rows(db, "reminder") if not r["delivery"] and not notice_problem(r, "reminder")
+                    and (schedule["scope"] == "all" or r["category"] == activity_category)]
             enqueue_notices(db, "reminder", rows, REMINDER_END)
         db.execute("UPDATE reminder_schedule SET state=?,queued=?,version=? WHERE id=1",
                    ("processed" if now < REMINDER_END else "expired", len(rows), secrets.token_hex(12)))
@@ -571,15 +620,16 @@ def issue_notice():
         problem = notice_problem(job, job["stage"], variant)
         if job["expires_at"] and time.time() >= job["expires_at"]:
             problem = "전날 안내 예약 기한 종료"
-        changed_type = variant != "receipt_common" and job["current_guest"] != job["companion_id"]
-        if (problem or changed_type or (job["stage"] == "reminder" and job["category"] != activity_category)
-                or account_for(job["category"]) != job["account"]):
+        changed_type = not variant.endswith("_common") and job["current_guest"] != job["companion_id"]
+        service = providers.get(job["account"], {}).get(variant)
+        if not service and not problem:
+            problem = "템플릿 설정 필요"
+        if problem or changed_type or account_for(job["category"]) != job["account"]:
             db.execute("UPDATE notices SET status='failed',code=? WHERE person_id=? AND stage=?",
                        (problem or "대상 정보 변경", *key))
             return True
         path = ticket_path(db, job["person_id"])
         db.execute("UPDATE notices SET status='sending' WHERE person_id=? AND stage=?", key)
-    service = providers[job["account"]][variant]
     try:
         result = service.send_alimtalk(job["phone"], {"#{이름}": job["name"], "#{참가토큰}": path.rsplit("/", 1)[1]})
     except Exception as error:
@@ -912,6 +962,8 @@ class App(BaseHTTPRequestHandler):
         due = datetime.fromtimestamp(schedule["due"], KST).strftime("%H:%M") if schedule else ""
         status = {"waiting": f"{due} 발송 예약 중", "processed": f"대기열 등록 완료 · {schedule['queued'] if schedule else 0}명",
                   "expired": "예약 기한 종료", "canceled": "예약 취소"}.get(state, "예약 없음")
+        if state == "waiting" and schedule["scope"] == "activity":
+            status += " · 기존 활동지원사 예약입니다. 전체 대상으로 변경하려면 예약 변경을 누르세요."
         hidden = f'<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="version" value="{schedule["version"] if schedule else ""}">'
         cancel = f'<form action="/admin/schedule-reminder" method="post">{hidden}<button name="action" value="cancel" class="button-quiet">예약 취소</button></form>' if state == "waiting" else ""
         return f"""<section id="live-reminder-schedule" data-live class="participant-edit">
@@ -919,7 +971,7 @@ class App(BaseHTTPRequestHandler):
             <form class="application" action="/admin/schedule-reminder" method="post">{hidden}
               <label>발송 시각<input name="clock" type="time" value="{due}" required></label>
               <label class="check"><input type="checkbox" name="confirm" value="yes" required>
-                예약 시각의 명단에서 발송 가능한 미발송 활동지원사 전체에게 보냅니다.</label>
+                예약 시각의 명단에서 발송 가능한 미발송 참가자 전체에게 보냅니다.</label>
               <button name="action" value="save">{"예약 변경" if state == "waiting" else "발송 예약"}</button>
             </form>{cancel}</section>"""
 
@@ -934,7 +986,19 @@ class App(BaseHTTPRequestHandler):
                 <input type="hidden" name="id" value="{person_id}">
                 <input type="hidden" name="snapshot" value="{notice_snapshot(stage, targets)}">
                 {confirmation}<button>{label}</button></form>"""
-        person_heading = "참가자" if stage == "receipt" else "활동지원사"
+        person_heading = "참가자"
+        forms = []
+        with database() as db:
+            saved = {r["account"]: r["template"] for r in db.execute("SELECT * FROM notice_templates WHERE stage=?", (stage,))}
+        for account in (("welfare", "activity") if separate_activity else ("welfare",)):
+            key = stage + "_common"
+            current = saved.get(account, os.environ.get(template_prefix(account) + NOTICE_KEYS[key], "").strip())
+            status = "설정됨" if providers[account].get(key) else ("계정 인증 설정 확인 필요" if current else "미설정")
+            forms.append(f"""<form method="post" action="/admin/notice-template">
+                <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="stage" value="{stage}">
+                <input type="hidden" name="account" value="{account}"><label>{account_labels[account]} · {status}
+                <input name="template" value="{escape(current, quote=True)}" maxlength="128"></label>
+                <button>템플릿 ID 저장</button></form>""")
         records = []
         for row in rows:
             state = labels.get(row["delivery"], "발송 전")
@@ -947,11 +1011,13 @@ class App(BaseHTTPRequestHandler):
                 <td data-label="전화번호">{escape(row['phone'])}</td><td data-label="동반 이용인">{escape(companion)}</td>
                 <td data-label="발송 상태">{state}<small>{escape(problem or row['notice_code'] or '')}</small>{action}</td></tr>""")
         bulk = send_form(ready, f"미발송 {len(ready)}명에게 {STAGES[stage]} 발송") if ready else "현재 발송할 미발송 대상이 없습니다."
-        paired = sum(bool(r["companion_id"]) for r in ready)
-        summary = f"발송 가능 {len(ready)}명" if stage == "receipt" else f"단독 {len(ready)-paired}명 · 동반 {paired}명"
+        summary = f"발송 가능 {len(ready)}명"
         feedback = f'<p role="status">{escape(notice)}</p>' if notice else ""
         self.render(STAGES[stage] + " 알림톡", f"""
             {NOTICE_NAV}{feedback}
+            <details class="participant-edit"><summary>공통 {STAGES[stage]} 템플릿 설정</summary>
+            <p>전체 참가자에게 보낼 승인 템플릿 ID를 입력하세요. 설정하면 이 계정에서는 단독·동반 모두 공통 문구를 사용합니다. 비워서 저장하면 Railway 설정을 사용합니다.</p>
+            {''.join(forms)}</details>
             {self.reminder_schedule_panel() if stage == "reminder" else ""}
             <div id="live-notice-queue" data-live><p>{summary}</p>{bulk}</div>
             <div class="table-wrap"><table><thead><tr><th>{person_heading}</th><th>전화번호</th><th>동반 이용인</th><th>발송 상태</th></tr></thead>
@@ -1155,14 +1221,12 @@ class App(BaseHTTPRequestHandler):
             if row["canceled_at"]:
                 participation = self.action_form("restore-participation", person_id, "참여 취소 되돌리기")
                 arrival = f'<span class="status failed">참여 취소</span><small>{kst(row["canceled_at"])}</small>'
-            relationship = ""
-            if category == activity_category:
-                guest = by_id.get(row["companion_id"])
-                companion_label = ("동반 · " + guest["name"] + " · " + guest["phone"] if guest else
-                                   "단독" if row["companion_id"] == 0 else "미지정")
-                relationship = f"<div><dt>참석 형태</dt><dd>{escape(companion_label)}</dd></div>"
-            elif person_id in supporters:
-                relationship = f"<div><dt>동반 활동지원사</dt><dd>{escape(', '.join(supporters[person_id]))}</dd></div>"
+            guest = by_id.get(row["companion_id"])
+            companion_label = ("동반 · " + guest["name"] + " · " + guest["phone"] if guest else
+                               "단독" if row["companion_id"] == 0 else "미지정")
+            relationship = f"<div><dt>참석 형태</dt><dd>{escape(companion_label)}</dd></div>"
+            if person_id in supporters:
+                relationship += f"<div><dt>함께 참석하는 참가자</dt><dd>{escape(', '.join(supporters[person_id]))}</dd></div>"
             records.append(f"""<details class="person-entry" id="person-{person_id}"{" open" if expanded == str(person_id) else ""}>
               <summary><strong>{escape(row['name'])}</strong><span>{escape(row['phone'])}</span></summary>
               <dl class="person-fields">{relationship}
@@ -1195,7 +1259,7 @@ class App(BaseHTTPRequestHandler):
           <form action="/admin/import" method="post" enctype="multipart/form-data" class="application">
             <input type="hidden" name="csrf" value="{csrf}">
             <div class="panel-heading"><h3>엑셀 명단 등록</h3><a href="/admin/template.xlsx">등록용 빈 양식 ↓</a></div>
-            <p>동반 이용인도 한 행으로 등록하고, 활동지원사 행에 참석 형태와 동반 이용인 이름·번호를 입력하세요.</p>
+            <p>동반 이용인도 한 행으로 등록하고, 참가자 행에 참석 형태와 동반 이용인 이름·번호를 입력하세요.</p>
             <label>명단 파일 <input type="file" name="roster" accept=".xlsx" required></label>
             <label class="check"><input type="checkbox" name="update_existing" value="yes"> 기존 참가자의 구분·도시락·입력한 동반 정보 업데이트</label>
             <button>엑셀 명단 등록</button>
@@ -1333,7 +1397,7 @@ class App(BaseHTTPRequestHandler):
             except ValueError as problem:
                 error = str(problem)
             else:
-                selected = form.get("companion", [""])[0] if category == activity_category else ""
+                selected = form.get("companion", [""])[0]
                 with database() as db:
                     db.execute("BEGIN IMMEDIATE")
                     valid = selected in ("", "0") or (re.fullmatch(r"[1-9][0-9]{0,17}", selected) and
@@ -1361,7 +1425,7 @@ class App(BaseHTTPRequestHandler):
               <input type="hidden" name="id" value="{person['id']}">
               <div><h2>{escape(person['name'])}</h2><p>{escape(person['phone'])}</p></div>
               {participant_option_fields(category, meal)}
-              <label>활동지원사 참석 형태<select name="companion">{companion_options}</select></label>
+              <label>참석 형태<select name="companion">{companion_options}</select></label>
               {feedback}
               <div class="edit-actions"><button>저장</button><a href="/admin">참가자 명단으로 돌아가기</a></div>
             </form>
@@ -1553,6 +1617,7 @@ class App(BaseHTTPRequestHandler):
             if self.authenticated():
                 query = parse_qs(parsed.query)
                 notice = {
+                    "template-saved": "공통 템플릿 설정을 저장했습니다.",
                     "send-arrival": "도착 알림톡을 발송 대기열에 추가했습니다.",
                     "ticket-reconciled-failed": "발송 실패로 정리했습니다. 다시 보내려면 참가권 발송을 누르세요.",
                     "ticket-reconciled-confirmed": "솔라피가 수신 성공을 확인해 성공 상태로 반영했습니다.",
@@ -1669,7 +1734,7 @@ class App(BaseHTTPRequestHandler):
             return
         action = path.removeprefix("/admin/")
         on_site = ("arrive", "meal", "ticket-link", "cancel-arrival", "cancel-meal", "send-arrival", "withdraw", "restore-participation", "mark-ticket-failed")
-        if not path.startswith("/admin/") or action not in ("login", "logout", "participants", "participants/edit", "participants/delete", "import", "send", "send-all", "send-notices", "schedule-reminder", "reset-ticket-history", "test-alimtalk", "raffle", *on_site):
+        if not path.startswith("/admin/") or action not in ("login", "logout", "participants", "participants/edit", "participants/delete", "import", "send", "send-all", "send-notices", "notice-template", "schedule-reminder", "reset-ticket-history", "test-alimtalk", "raffle", *on_site):
             self.respond(404)
             return
         if path != "/admin/login" and not self.authenticated():
@@ -1762,6 +1827,17 @@ class App(BaseHTTPRequestHandler):
                 self.respond(400)
                 return
             self.respond(303, headers={"Location": "/admin/raffle?" + urlencode({"result": result, "reveal": number, "mode": mode})})
+        elif action == "notice-template":
+            stage = form.get("stage", [""])[0]
+            if stage not in STAGES:
+                self.respond(400)
+                return
+            try:
+                save_notice_template(form.get("account", [""])[0], stage, form.get("template", [""])[0].strip())
+            except ValueError as error:
+                self.show_notices(stage, str(error))
+                return
+            self.messages_redirect(stage=stage, event="template-saved")
         elif action == "schedule-reminder":
             operation = form.get("action", [""])[0]
             if operation not in ("save", "cancel") or (operation == "save" and form.get("confirm") != ["yes"]):
@@ -1814,8 +1890,11 @@ class App(BaseHTTPRequestHandler):
 def main():
     os.umask(0o077)
     init_database()
+    with database() as db:
+        for row in db.execute("SELECT * FROM notice_templates"):
+            apply_notice_template(row["account"], row["stage"], row["template"])
     stop = threading.Event()
-    if any(providers.values()):
+    if any(providers.values()) or any(all(solapi_credentials(template_prefix(a))) for a in account_labels):
         threading.Thread(target=send_tickets, args=(stop,), daemon=True).start()
         threading.Thread(target=poll_results, args=(stop,), daemon=True).start()
     host = os.environ.get("HOST", "127.0.0.1")

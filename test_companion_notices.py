@@ -25,7 +25,7 @@ class CompanionNotices(TestCase):
             with self.assertRaises(ValueError):
                 app.import_participants(entries[:1])
             self.assertEqual(app.import_participants(entries), (3, 0))
-            services = {key: Mock() for key in app.NOTICE_KEYS if key != "receipt_common"}
+            services = {key: Mock() for key in app.NOTICE_KEYS if not key.endswith("_common")}
             with patch.object(app, "providers", {"activity": services, "welfare": {}}), patch.object(app, "separate_activity", True):
                 for stage in app.STAGES:
                     with app.database() as db:
@@ -49,7 +49,7 @@ class CompanionNotices(TestCase):
                     self.assertIsNone(app.notice_rows(db, "receipt")[0]["companion_id"])
 
     def test_common_receipt_all_categories_and_accounts(self):
-        services = {account: {"receipt_common": Mock()} for account in ("welfare", "activity")}
+        services = {account: {stage + "_common": Mock() for stage in app.STAGES} for account in ("welfare", "activity")}
         with tempfile.TemporaryDirectory() as folder, patch.object(app, "DB", Path(folder)/"db"), patch.object(
                 app, "providers", services), patch.object(app, "separate_activity", True):
             app.init_database()
@@ -57,18 +57,33 @@ class CompanionNotices(TestCase):
                                      for i, category in enumerate(app.CATEGORIES)])
             app.import_participants([("취소", "01099999999", app.activity_category, True)])
             app.record_on_site("withdraw", 6)
+            for stage in app.STAGES:
+                with app.database() as db:
+                    ready = [r for r in app.notice_rows(db, stage) if not app.notice_problem(r, stage)]
+                    self.assertEqual({r["category"] for r in ready}, set(app.CATEGORIES))
+                self.assertEqual(app.queue_notices(stage, app.notice_snapshot(stage, ready), ""), 5)
+                for account in services.values():
+                    account[stage + "_common"].send_alimtalk.return_value = ("pending", "ref", "2000")
+                    account[stage + "_common"].status.return_value = ("confirmed", "4000")
+                for _ in ready:
+                    self.assertTrue(app.issue_notice())
+                self.assertFalse(app.issue_notice())
+                app.refresh_notices()
+                self.assertEqual(services["activity"][stage + "_common"].send_alimtalk.call_count, 1)
+                self.assertEqual(services["welfare"][stage + "_common"].send_alimtalk.call_count, 4)
+                with app.database() as db:
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM notices WHERE status='confirmed' AND stage=?", (stage,)).fetchone()[0], 5)
+
+    def test_template_save_reload_and_clear(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(app, "DB", Path(folder)/"db"), patch.object(
+                app, "providers", {"welfare": {}, "activity": {}}), patch.dict(app.os.environ, {
+                    "SOLAPI_API_KEY": "test", "SOLAPI_API_SECRET": "secret", "SOLAPI_SENDER": "sender",
+                    "SOLAPI_PFID": "channel", "SOLAPI_RECEIPT_TEMPLATE_ID": "environment"}):
+            app.init_database()
+            app.save_notice_template("welfare", "receipt", "approved")
+            self.assertEqual(app.providers["welfare"]["receipt_common"].template, "approved")
+            app.init_database()
             with app.database() as db:
-                ready = [r for r in app.notice_rows(db, "receipt") if not app.notice_problem(r, "receipt")]
-                self.assertEqual({r["category"] for r in ready}, set(app.CATEGORIES))
-            self.assertEqual(app.queue_notices("receipt", app.notice_snapshot("receipt", ready), ""), 5)
-            for account in services.values():
-                account["receipt_common"].send_alimtalk.return_value = ("pending", "ref", "2000")
-                account["receipt_common"].status.return_value = ("confirmed", "4000")
-            for _ in ready:
-                self.assertTrue(app.issue_notice())
-            self.assertFalse(app.issue_notice())
-            app.refresh_notices()
-            self.assertEqual(services["activity"]["receipt_common"].send_alimtalk.call_count, 1)
-            self.assertEqual(services["welfare"]["receipt_common"].send_alimtalk.call_count, 4)
-            with app.database() as db:
-                self.assertEqual(db.execute("SELECT COUNT(*) FROM notices WHERE status='confirmed'").fetchone()[0], 5)
+                self.assertEqual(db.execute("SELECT template FROM notice_templates").fetchone()[0], "approved")
+            app.save_notice_template("welfare", "receipt", "")
+            self.assertEqual(app.providers["welfare"]["receipt_common"].template, "environment")

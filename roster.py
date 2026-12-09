@@ -72,8 +72,8 @@ def read_roster(data):
                     options = (None, True) if legacy else participant_options(category.value, meal.value)
                     link = ()
                     if any(c.value is not None for c in cells[4:]):
-                        if actual != LINK_HEADERS or category.value != CATEGORIES[0]:
-                            raise ValueError("동반자 설정은 새 양식의 활동지원사 행에 입력해 주세요.")
+                        if actual != LINK_HEADERS:
+                            raise ValueError("동반자 설정은 새 양식의 참가자 행에 입력해 주세요.")
                         if mode.value == "동반":
                             link = ("동반", *participant(guest.value, number_cell.value))
                         elif mode.value == "단독" and guest.value is None and number_cell.value is None:

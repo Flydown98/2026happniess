@@ -23,14 +23,15 @@ class ScheduledReminder(TestCase):
             with self.assertRaises(ValueError):
                 app.change_reminder_schedule("10:10", first)
             app.change_reminder_schedule("10:10", schedule()["version"])
-            app.import_participants([("가상", "01000000000", app.activity_category, True, "단독")])
+            app.import_participants([("가상", "01000000000", app.activity_category, True, "단독"),
+                                     ("다른 참가자", "01000000001", "기타", False)])
             app.init_database()
             app.process_due_reminder()
             self.assertEqual(schedule()["state"], "waiting")
             now.return_value = due + 600
             with ThreadPoolExecutor(2) as pool:
                 list(pool.map(lambda _: app.process_due_reminder(), range(2)))
-            self.assertEqual((schedule()["state"], schedule()["queued"]), ("processed", 1))
+            self.assertEqual((schedule()["state"], schedule()["queued"]), ("processed", 2))
             now.return_value = app.REMINDER_END
             self.assertTrue(app.issue_notice())
             with app.database() as db:

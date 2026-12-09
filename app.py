@@ -1739,12 +1739,13 @@ class App(BaseHTTPRequestHandler):
             if self.authenticated():
                 self.respond(200, roster_template(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                              {"Content-Disposition": 'attachment; filename="participants.xlsx"'})
-        elif path in ("/style.css", "/live.js", "/raffle.js", "/night.webp", "/invitation.webp", "/venue-map.svg"):
+        elif path in ("/style.css", "/live.js", "/raffle.js", "/night.webp", "/invitation.webp", "/venue-map.svg", "/venue-map.webp"):
             mime = {
                 "/style.css": "text/css; charset=utf-8",
                 "/raffle.js": "text/javascript; charset=utf-8",
                 "/live.js": "text/javascript; charset=utf-8",
                 "/night.webp": "image/webp",
+                "/venue-map.webp": "image/webp",
                 "/venue-map.svg": "image/svg+xml",
                 "/invitation.webp": "image/webp",
             }[path]

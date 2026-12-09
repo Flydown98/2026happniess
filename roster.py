@@ -12,6 +12,7 @@ INVALID_CELL_TEXT = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
 LEGACY_HEADERS = ("이름", "휴대전화 번호")
 HEADERS = (*LEGACY_HEADERS, "구분", "도시락 수령 대상")
 LINK_HEADERS = (*HEADERS, "참석 형태", "동반 이용인 이름", "동반 이용인 휴대전화")
+UNLINKED_COMPANION = -1
 CATEGORIES = ("활동지원사", "맞춤형지원사", "근로지원인", "복지관 이용인", "기타")
 MEAL_OPTIONS = {"대상": True, "미대상": False}
 MAX_UPLOAD = 2 * 1024 * 1024
@@ -74,7 +75,9 @@ def read_roster(data):
                     if any(c.value is not None for c in cells[4:]):
                         if actual != LINK_HEADERS:
                             raise ValueError("동반자 설정은 새 양식의 참가자 행에 입력해 주세요.")
-                        if mode.value == "동반":
+                        if mode.value == "동반" and guest.value is None and number_cell.value is None:
+                            link = ("동반",)
+                        elif mode.value == "동반":
                             link = ("동반", *participant(guest.value, number_cell.value))
                         elif mode.value == "단독" and guest.value is None and number_cell.value is None:
                             link = ("단독",)
@@ -149,7 +152,7 @@ def roster_report(rows, now):
         state = attendance_status(row)
         counts[state] += 1
         guest = by_id.get(row["companion_id"])
-        mode = "동반" if guest else "단독" if row["companion_id"] == 0 else None
+        mode = "동반" if guest or row["companion_id"] == UNLINKED_COMPANION else "단독" if row["companion_id"] == 0 else None
         sheet.append((INVALID_CELL_TEXT.sub("", row["name"]), row["phone"], row["category"] or "미분류", local_time(row["created_at"]),
                       state, local_time(row["arrived_at"]), "대상" if row["meal_eligible"] else "미대상",
                       "수령" if row["meal_at"] else ("미수령" if row["meal_eligible"] else "미대상"),

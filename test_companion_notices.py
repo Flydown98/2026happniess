@@ -87,3 +87,28 @@ class CompanionNotices(TestCase):
                 self.assertEqual(db.execute("SELECT template FROM notice_templates").fetchone()[0], "approved")
             app.save_notice_template("welfare", "receipt", "")
             self.assertEqual(app.providers["welfare"]["receipt_common"].template, "environment")
+
+    def test_receipt_mode_from_editor_for_every_category(self):
+        services = {account: {"receipt_" + mode: Mock() for mode in ("solo", "paired", "common")}
+                    for account in ("activity", "welfare")}
+        with tempfile.TemporaryDirectory() as folder, patch.object(app, "DB", Path(folder)/"db"), patch.object(
+                app, "providers", services), patch.object(app, "separate_activity", True):
+            app.init_database()
+            handler = Mock()
+            for category in app.CATEGORIES:
+                for mode, selected in (("solo", "0"), ("paired", str(app.UNLINKED_COMPANION))):
+                    phone = f"010{len(handler.messages_redirect.call_args_list):08d}"
+                    app.import_participants([(category, phone, category, True)])
+                    with app.database() as db:
+                        person_id = str(db.execute("SELECT id FROM applications WHERE phone=?", (phone,)).fetchone()[0])
+                    app.App.participant_edit(handler, person_id, {"category": [category], "meal_eligible": ["대상"],
+                                                                 "companion": [selected]}, from_receipt=True)
+                    handler.messages_redirect.assert_called_with(stage="receipt")
+                    with app.database() as db:
+                        row = next(r for r in app.notice_rows(db, "receipt") if str(r["id"]) == person_id)
+                    self.assertEqual(app.selected_notice_variant(row, "receipt"), "receipt_" + mode)
+                    self.assertEqual(app.queue_notices("receipt", app.notice_snapshot("receipt", [row]), person_id), 1)
+                    service = services[app.account_for(category)]["receipt_" + mode]
+                    service.send_alimtalk.return_value = ("pending", "ref", "2000")
+                    self.assertTrue(app.issue_notice())
+                    self.assertEqual(service.send_alimtalk.call_args.args[0], phone)

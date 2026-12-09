@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from roster import CATEGORIES, MAX_UPLOAD, MEAL_OPTIONS, participant, participant_options, read_roster, roster_report, roster_template, attendance_status
+from roster import UNLINKED_COMPANION, CATEGORIES, MAX_UPLOAD, MEAL_OPTIONS, participant, participant_options, read_roster, roster_report, roster_template, attendance_status
 from solapi import Solapi
 
 KST = timezone(timedelta(hours=9))
@@ -84,7 +84,7 @@ def template_service(account, template):
 
 
 def apply_notice_template(account, stage, template):
-    key = stage + "_common"
+    key = stage + "_common" if stage in STAGES else stage
     template = template or os.environ.get(template_prefix(account) + NOTICE_KEYS[key], "").strip()
     configured = providers[account].copy()
     configured.pop(key, None)
@@ -94,7 +94,7 @@ def apply_notice_template(account, stage, template):
 
 
 def save_notice_template(account, stage, template):
-    if stage not in STAGES or account not in (("welfare", "activity") if separate_activity else ("welfare",)):
+    if stage not in (*STAGES, "receipt_solo", "receipt_paired") or account not in (("welfare", "activity") if separate_activity else ("welfare",)):
         raise ValueError("계정과 알림톡 종류를 확인해 주세요.")
     if template and not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", template):
         raise ValueError("솔라피 템플릿 상세에서 복사한 템플릿 ID를 입력하세요.")
@@ -279,7 +279,9 @@ def import_participants(entries, update_existing=False):
                 links.append((name, phone, link, inserted_row))
         for name, phone, link, new in links:
             companion = 0
-            if link[0] == "동반":
+            if list(link) == ["동반"]:
+                companion = UNLINKED_COMPANION
+            elif link[0] == "동반":
                 guest = db.execute("""SELECT id FROM applications WHERE name=? AND phone=?
                     AND category='복지관 이용인' AND canceled_at IS NULL""", link[1:]).fetchone()
                 if (name, phone) == tuple(link[1:]):
@@ -509,6 +511,10 @@ def notice_variant(stage, companion):
 
 def selected_notice_variant(row, stage):
     common = stage + "_common"
+    if stage == "receipt" and row["companion_id"] is not None:
+        specific = notice_variant(stage, row["companion_id"])
+        if provider_for(row["category"], specific):
+            return specific
     if row["companion_id"] is None or provider_for(row["category"], common):
         return common
     return notice_variant(stage, row["companion_id"])
@@ -525,7 +531,7 @@ def notice_problem(row, stage, variant=None):
     companion = row["companion_id"]
     if companion is None:
         return "참석 형태 미지정"
-    if companion and (not row["guest"] or row["guest_canceled"]):
+    if companion > 0 and (not row["guest"] or row["guest_canceled"]):
         return "동반 이용인 확인 필요"
     if not provider_for(row["category"], variant):
         return "템플릿 설정 필요"
@@ -989,16 +995,21 @@ class App(BaseHTTPRequestHandler):
         person_heading = "참가자"
         forms = []
         with database() as db:
-            saved = {r["account"]: r["template"] for r in db.execute("SELECT * FROM notice_templates WHERE stage=?", (stage,))}
+            saved = {(r["account"], r["stage"]): r["template"] for r in db.execute("SELECT * FROM notice_templates")}
+        modes = [(stage, "공통")]
+        if stage == "receipt":
+            modes.extend([("receipt_solo", "단독"), ("receipt_paired", "동반")])
         for account in (("welfare", "activity") if separate_activity else ("welfare",)):
-            key = stage + "_common"
-            current = saved.get(account, os.environ.get(template_prefix(account) + NOTICE_KEYS[key], "").strip())
-            status = "설정됨" if providers[account].get(key) else ("계정 인증 설정 확인 필요" if current else "미설정")
-            forms.append(f"""<form method="post" action="/admin/notice-template">
-                <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="stage" value="{stage}">
-                <input type="hidden" name="account" value="{account}"><label>{account_labels[account]} · {status}
-                <input name="template" value="{escape(current, quote=True)}" maxlength="128"></label>
-                <button>템플릿 ID 저장</button></form>""")
+            for setting, label in modes:
+                key = stage + "_common" if setting == stage else setting
+                current = saved.get((account, setting), os.environ.get(template_prefix(account) + NOTICE_KEYS[key], "").strip())
+                status = "설정됨" if providers[account].get(key) else ("계정 인증 설정 확인 필요" if current else "미설정")
+                forms.append(f"""<form method="post" action="/admin/notice-template">
+                    <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="stage" value="{stage}">
+                    <input type="hidden" name="setting" value="{setting}">
+                    <input type="hidden" name="account" value="{account}"><label>{account_labels[account]} · {label} · {status}
+                    <input name="template" value="{escape(current, quote=True)}" maxlength="128"></label>
+                    <button>템플릿 ID 저장</button></form>""")
         records = []
         for row in rows:
             state = labels.get(row["delivery"], "발송 전")
@@ -1006,21 +1017,28 @@ class App(BaseHTTPRequestHandler):
             action = ""
             if not problem and row["delivery"] in (None, "failed"):
                 action = send_form([row], "다시 발송" if row["delivery"] else "한 명 발송", row["id"])
-            companion = row["guest"] or ("단독" if row["companion_id"] == 0 else "미지정")
+            companion = row["guest"] or ("단독" if row["companion_id"] == 0 else "동반" if row["companion_id"] == UNLINKED_COMPANION else "미지정")
+            edit = ""
+            if stage == "receipt":
+                edit = f'<a href="/admin/participants/edit?id={row["id"]}&amp;from=receipt">참석 형태 변경</a>'
+                variant = selected_notice_variant(row, stage)
+                if provider_for(row["category"], variant) and not problem and row["delivery"] in (None, "failed"):
+                    template_label = {"receipt_solo": "단독", "receipt_paired": "동반", "receipt_common": "공통"}[variant]
+                    action = f"<small>발송할 템플릿 · {template_label}</small>" + action
             records.append(f"""<tr><td data-label="{person_heading}">{escape(row['name'])}</td>
-                <td data-label="전화번호">{escape(row['phone'])}</td><td data-label="동반 이용인">{escape(companion)}</td>
+                <td data-label="전화번호">{escape(row['phone'])}</td><td data-label="참석 형태">{escape(companion)} {edit}</td>
                 <td data-label="발송 상태">{state}<small>{escape(problem or row['notice_code'] or '')}</small>{action}</td></tr>""")
         bulk = send_form(ready, f"미발송 {len(ready)}명에게 {STAGES[stage]} 발송") if ready else "현재 발송할 미발송 대상이 없습니다."
         summary = f"발송 가능 {len(ready)}명"
         feedback = f'<p role="status">{escape(notice)}</p>' if notice else ""
         self.render(STAGES[stage] + " 알림톡", f"""
             {NOTICE_NAV}{feedback}
-            <details class="participant-edit"><summary>공통 {STAGES[stage]} 템플릿 설정</summary>
-            <p>전체 참가자에게 보낼 승인 템플릿 ID를 입력하세요. 설정하면 이 계정에서는 단독·동반 모두 공통 문구를 사용합니다. 비워서 저장하면 Railway 설정을 사용합니다.</p>
+            <details class="participant-edit"><summary>{STAGES[stage]} 템플릿 설정</summary>
+            <p>전체 참가자에게 보낼 승인 템플릿 ID를 입력하세요. {"참석 형태에 맞는 템플릿이 있으면 우선 사용하고, 그 외에는 공통 템플릿을 사용합니다." if stage == "receipt" else "공통 템플릿을 설정하면 단독·동반 모두 공통 문구를 사용합니다."} 비워서 저장하면 Railway 설정을 사용합니다.</p>
             {''.join(forms)}</details>
             {self.reminder_schedule_panel() if stage == "reminder" else ""}
             <div id="live-notice-queue" data-live><p>{summary}</p>{bulk}</div>
-            <div class="table-wrap"><table><thead><tr><th>{person_heading}</th><th>전화번호</th><th>동반 이용인</th><th>발송 상태</th></tr></thead>
+            <div class="table-wrap"><table><thead><tr><th>{person_heading}</th><th>전화번호</th><th>참석 형태</th><th>발송 상태</th></tr></thead>
             <tbody id="live-notices" data-live>{''.join(records) or '<tr><td colspan="4">표시할 참가자가 없습니다.</td></tr>'}</tbody>
             </table></div>""", layout="dashboard")
 
@@ -1191,7 +1209,7 @@ class App(BaseHTTPRequestHandler):
         by_id = {r["id"]: r for r in rows}
         supporters = {}
         for person in rows:
-            if person["companion_id"]:
+            if (person["companion_id"] or 0) > 0:
                 supporters.setdefault(person["companion_id"], []).append(person["name"])
         records = []
         for row in self.matching_participants(rows, search):
@@ -1223,7 +1241,7 @@ class App(BaseHTTPRequestHandler):
                 arrival = f'<span class="status failed">참여 취소</span><small>{kst(row["canceled_at"])}</small>'
             guest = by_id.get(row["companion_id"])
             companion_label = ("동반 · " + guest["name"] + " · " + guest["phone"] if guest else
-                               "단독" if row["companion_id"] == 0 else "미지정")
+                               "단독" if row["companion_id"] == 0 else "동반" if row["companion_id"] == UNLINKED_COMPANION else "미지정")
             relationship = f"<div><dt>참석 형태</dt><dd>{escape(companion_label)}</dd></div>"
             if person_id in supporters:
                 relationship += f"<div><dt>함께 참석하는 참가자</dt><dd>{escape(', '.join(supporters[person_id]))}</dd></div>"
@@ -1375,7 +1393,7 @@ class App(BaseHTTPRequestHandler):
         else:
             self.show_test_alimtalk()
 
-    def participant_edit(self, person_id, form=None):
+    def participant_edit(self, person_id, form=None, from_receipt=False):
         if not re.fullmatch(r"[0-9]{1,18}", person_id):
             self.respond(400)
             return
@@ -1400,7 +1418,7 @@ class App(BaseHTTPRequestHandler):
                 selected = form.get("companion", [""])[0]
                 with database() as db:
                     db.execute("BEGIN IMMEDIATE")
-                    valid = selected in ("", "0") or (re.fullmatch(r"[1-9][0-9]{0,17}", selected) and
+                    valid = selected in ("", "0", str(UNLINKED_COMPANION)) or (re.fullmatch(r"[1-9][0-9]{0,17}", selected) and
                         db.execute("""SELECT 1 FROM applications WHERE id=? AND id!=? AND category='복지관 이용인'
                                    AND canceled_at IS NULL""", (selected, person_id)).fetchone())
                     if valid:
@@ -1409,12 +1427,15 @@ class App(BaseHTTPRequestHandler):
                     else:
                         error = "선택한 이용인의 등록 상태를 확인해 주세요."
                 if not error:
-                    self.admin_redirect(event="participant-updated")
+                    if from_receipt:
+                        self.messages_redirect(stage="receipt")
+                    else:
+                        self.admin_redirect(event="participant-updated")
                     return
         with database() as db:
             guests = db.execute("""SELECT id,name,phone,canceled_at FROM applications WHERE category='복지관 이용인'
                 AND id!=? AND (canceled_at IS NULL OR id=?) ORDER BY name,phone""", (person_id, person["companion_id"])).fetchall()
-        choices = [("", "미지정"), ("0", "단독 참석")]
+        choices = [("", "미지정"), ("0", "단독 참석"), (str(UNLINKED_COMPANION), "동반 참석 (동반자 이름 미입력)")]
         choices.extend((str(g["id"]), f"동반 · {g['name']} · {g['phone']}" + (" (참여 취소)" if g["canceled_at"] else "")) for g in guests)
         value = str(person["companion_id"])
         companion_options = "".join(f'<option value="{key}"{" selected" if key == value else ""}>{escape(label)}</option>' for key, label in choices)
@@ -1423,6 +1444,7 @@ class App(BaseHTTPRequestHandler):
             <form class="participant-edit" action="/admin/participants/edit" method="post">
               <input type="hidden" name="csrf" value="{csrf}">
               <input type="hidden" name="id" value="{person['id']}">
+              <input type="hidden" name="from" value="{'receipt' if from_receipt else 'roster'}">
               <div><h2>{escape(person['name'])}</h2><p>{escape(person['phone'])}</p></div>
               {participant_option_fields(category, meal)}
               <label>참석 형태<select name="companion">{companion_options}</select></label>
@@ -1617,7 +1639,7 @@ class App(BaseHTTPRequestHandler):
             if self.authenticated():
                 query = parse_qs(parsed.query)
                 notice = {
-                    "template-saved": "공통 템플릿 설정을 저장했습니다.",
+                    "template-saved": "템플릿 설정을 저장했습니다.",
                     "send-arrival": "도착 알림톡을 발송 대기열에 추가했습니다.",
                     "ticket-reconciled-failed": "발송 실패로 정리했습니다. 다시 보내려면 참가권 발송을 누르세요.",
                     "ticket-reconciled-confirmed": "솔라피가 수신 성공을 확인해 성공 상태로 반영했습니다.",
@@ -1647,7 +1669,7 @@ class App(BaseHTTPRequestHandler):
         elif path == "/admin/participants/edit":
             if self.authenticated():
                 person_id = parse_qs(parsed.query).get("id", [""])[0]
-                self.participant_edit(person_id)
+                self.participant_edit(person_id, from_receipt=parse_qs(parsed.query).get("from") == ["receipt"])
         elif path == "/admin/participants/delete":
             if self.authenticated():
                 self.delete_participant(parse_qs(parsed.query).get("id", [""])[0])
@@ -1778,7 +1800,7 @@ class App(BaseHTTPRequestHandler):
         elif action == "participants/delete":
             self.delete_participant(form.get("id", [""])[0], form)
         elif action == "participants/edit":
-            self.participant_edit(form.get("id", [""])[0], form)
+            self.participant_edit(form.get("id", [""])[0], form, form.get("from") == ["receipt"])
         elif action in on_site:
             self.on_site_action(action, form)
         elif action == "reset-ticket-history":
@@ -1833,7 +1855,10 @@ class App(BaseHTTPRequestHandler):
                 self.respond(400)
                 return
             try:
-                save_notice_template(form.get("account", [""])[0], stage, form.get("template", [""])[0].strip())
+                setting = form.get("setting", [stage])[0]
+                if setting != stage and not (stage == "receipt" and setting in ("receipt_solo", "receipt_paired")):
+                    raise ValueError("템플릿 종류를 확인해 주세요.")
+                save_notice_template(form.get("account", [""])[0], setting, form.get("template", [""])[0].strip())
             except ValueError as error:
                 self.show_notices(stage, str(error))
                 return

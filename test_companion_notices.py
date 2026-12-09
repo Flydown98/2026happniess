@@ -138,3 +138,31 @@ class CompanionNotices(TestCase):
                 db.execute("UPDATE applications SET companion_id=NULL WHERE id=?", (owner["id"],))
             self.assertTrue(app.record_on_site("cancel-meal", guest["id"]))
             self.assertFalse(app.record_on_site("meal", guest["id"], companion_ticket=token))
+
+    def test_no_phone_registration_and_message_exclusion(self):
+        services = {key: Mock() for key in (False, True, "reminder_common", "receipt_common")}
+        with tempfile.TemporaryDirectory() as folder, patch.object(app, "DB", Path(folder)/"db"), patch.object(
+                app, "providers", {"welfare": services}), patch.object(app, "separate_activity", False):
+            app.init_database()
+            workbook = load_workbook(BytesIO(roster_template()))
+            workbook.active.append(["참가자", None, "기타", "대상", "동반", "이용인", None, "대상"])
+            workbook.active.append(["번호있음", "01000000002", "기타", "대상"])
+            stream = BytesIO()
+            workbook.save(stream)
+            entries, _, _ = read_roster(stream.getvalue())
+            self.assertEqual(app.import_participants(entries), (3, 0))
+            with app.database() as db:
+                guests = db.execute("SELECT * FROM applications WHERE phone=''").fetchall()
+                self.assertEqual(len(guests), 2)
+            for guest in guests:
+                self.assertFalse(app.queue_single_ticket(guest["id"]))
+                self.assertTrue(app.record_on_site("arrive", guest["id"]))
+                self.assertFalse(app.record_on_site("send-arrival", guest["id"]))
+                self.assertTrue(app.record_on_site("meal", guest["id"]))
+            self.assertFalse(app.issue_next_ticket(arrival=True))
+            self.assertEqual(app.queue_tickets(through_id=3), 1)
+            for stage in app.STAGES:
+                with app.database() as db:
+                    ready = [row for row in app.notice_rows(db, stage) if not app.notice_problem(row, stage)]
+                self.assertEqual([row["phone"] for row in ready], ["01000000002"])
+                self.assertEqual(app.queue_notices(stage, app.notice_snapshot(stage, ready), ""), 1)

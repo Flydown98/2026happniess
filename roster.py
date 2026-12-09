@@ -21,14 +21,18 @@ MAX_UPLOAD = 2 * 1024 * 1024
 MAX_ROWS = 2000
 
 
-def participant(name, phone):
+def participant(name, phone, *, phone_optional=False):
     name = unicodedata.normalize("NFC", name.strip()) if isinstance(name, str) else ""
     if INVALID_CELL_TEXT.search(name):
         raise ValueError("이름에 표시할 수 없는 문자가 있습니다. 이름을 다시 입력해 주세요.")
+    if not 0 < len(name) <= 50:
+        raise ValueError("참가자 이름을 1~50자로 입력해 주세요.")
+    if phone_optional and (phone is None or isinstance(phone, str) and not phone.strip()):
+        return name, ""
     if type(phone) is int and 1000000000 <= phone <= 1099999999:
         phone = f"0{phone}"
     phone = re.sub(r"[ -]", "", phone) if isinstance(phone, str) else ""
-    if not 0 < len(name) <= 50 or not re.fullmatch(r"010[0-9]{8}", phone):
+    if not re.fullmatch(r"010[0-9]{8}", phone):
         raise ValueError("이름과 올바른 휴대전화 번호를 입력해 주세요.")
     return name, phone
 
@@ -71,7 +75,7 @@ def read_roster(data):
                 try:
                     if any(cell.data_type == "f" for cell in cells):
                         raise ValueError("수식 대신 값을 입력해 주세요.")
-                    identity = participant(name.value, phone.value)
+                    identity = participant(name.value, phone.value, phone_optional=True)
                     options = (None, True) if legacy else participant_options(category.value, meal.value)
                     link = ()
                     if any(c.value is not None for c in cells[4:]):
@@ -82,9 +86,9 @@ def read_roster(data):
                         if mode.value == "동반" and guest.value is None and number_cell.value is None:
                             link = ("동반",)
                         elif mode.value in (None, "동반") and (guest.value is not None or number_cell.value is not None):
-                            if guest.value is None or number_cell.value is None:
+                            if guest.value is None:
                                 raise ValueError("동반 이용인 이름과 휴대전화 번호를 함께 입력하거나 두 칸 모두 비워 주세요.")
-                            link = ("동반", *participant(guest.value, number_cell.value))
+                            link = ("동반", *participant(guest.value, number_cell.value, phone_optional=True))
                             if guest_meal.value is not None:
                                 link += (MEAL_OPTIONS[guest_meal.value],)
                         elif mode.value == "단독" and guest.value is None and number_cell.value is None:
@@ -121,7 +125,8 @@ def roster_template():
         sheet.column_dimensions[column].width = 24
     sheet.column_dimensions["G"].number_format = "@"
     mode_help = "모든 참가자 구분에서 단독 또는 동반을 선택할 수 있습니다. 동반자 정보 없이 동반만 선택해도 됩니다."
-    link_help = "이름과 휴대전화 번호를 함께 입력하면 자동 연결됩니다. 새 이용인은 H열에서 도시락 대상 여부도 선택하세요."
+    link_help = "이름과 휴대전화 번호를 함께 입력하면 자동 연결됩니다. 번호가 없는 새 이용인은 G열을 비우고 H열에서 도시락 대상 여부를 선택하세요."
+    sheet["B1"].comment = Comment("번호가 없으면 비워 두세요. 명단에 등록되며 알림톡 발송 대상에서 제외됩니다.", "참가자 관리")
     sheet["E1"].comment = Comment(mode_help, "참가자 관리")
     for column in ("F1", "G1"):
         sheet[column].comment = Comment(link_help, "참가자 관리")

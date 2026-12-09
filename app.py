@@ -295,6 +295,9 @@ def import_participants(entries, update_existing=False, *, count_duplicates=Fals
                         (*identity, secrets.token_hex(8).upper(), link[3])).fetchone()["id"]
                     inserted += 1
                 else:
+                    if not identity[1] and not db.execute("""SELECT 1 FROM applications
+                        WHERE name=? AND phone=? AND companion_id=?""", (name, phone, guest["id"])).fetchone():
+                        raise ValueError(f"번호 없는 {identity[0]}님이 이미 등록되어 있습니다. 동명이인 여부를 확인하고 정보 수정에서 직접 연결해 주세요.")
                     if guest["category"] != "복지관 이용인" or guest["canceled_at"]:
                         raise ValueError(f"{identity[0]}님의 등록 구분과 참여 취소 여부를 확인하세요.")
                     if len(link) == 4 and link[3] != guest["meal_eligible"]:
@@ -368,7 +371,7 @@ def ticket_retry_wait_elapsed(row, now):
 
 
 def ticket_can_send(row, now):
-    if row["canceled_at"] or not provider_for(row["category"]):
+    if not row["phone"] or row["canceled_at"] or not provider_for(row["category"]):
         return False
     status = row["status"]
     if status == "new" or (status == "confirmed" and row["confirmation_token"] is None):
@@ -434,7 +437,7 @@ def queue_single_ticket(application_id):
     with database() as db:
         count = db.execute("""
             UPDATE applications SET status = 'queued'
-            WHERE id = ? AND canceled_at IS NULL AND category IS ?
+            WHERE id = ? AND canceled_at IS NULL AND phone != '' AND category IS ?
               AND status = ? AND reference IS ? AND ticket_attempt_at IS ?
         """, (row["id"], row["category"], row["status"], row["reference"], row["ticket_attempt_at"])).rowcount
     if count:
@@ -458,14 +461,14 @@ def queue_tickets(application_id=None, through_id=None, expected=None):
         if expected is not None:
             db.execute("BEGIN IMMEDIATE")
             ready = db.execute(f"""
-                SELECT id, category FROM applications WHERE status = 'new' AND canceled_at IS NULL
+                SELECT id, category FROM applications WHERE status = 'new' AND canceled_at IS NULL AND phone != ''
                 AND COALESCE(category, '') IN ({placeholders})
             """, categories).fetchall()
             if not hmac.compare_digest(expected.encode(), bulk_snapshot(ready).encode()):
                 return None
         count = db.execute(f"""
             UPDATE applications SET status = 'queued'
-            WHERE status = 'new' AND canceled_at IS NULL
+            WHERE status = 'new' AND canceled_at IS NULL AND phone != ''
               AND id <= ? AND COALESCE(category, '') IN ({placeholders})
         """, (through_id, *categories)).rowcount
     if count:
@@ -489,7 +492,7 @@ def issue_next_ticket(arrival=False):
                 {account_column} = CASE WHEN ? AND category = ? THEN 'activity' ELSE 'welfare' END
             WHERE id = (
                 SELECT id FROM applications
-                WHERE {prefix}status = 'queued' AND canceled_at IS NULL AND COALESCE(category, '') IN ({placeholders})
+                WHERE {prefix}status = 'queued' AND canceled_at IS NULL AND phone != '' AND COALESCE(category, '') IN ({placeholders})
                 ORDER BY id LIMIT 1
             )
             RETURNING *
@@ -534,6 +537,8 @@ def selected_notice_variant(row, stage):
 
 
 def notice_problem(row, stage, variant=None):
+    if not row["phone"]:
+        return "전화번호 없음 · 발송 제외"
     if row["canceled_at"]:
         return "참여 취소"
     if account_for(row["category"]) is None:
@@ -743,10 +748,10 @@ def record_on_site(action, application_id, *, companion_ticket=None):
             if not linked:
                 return False
         if action in ("arrive", "send-arrival"):
-            person = db.execute("SELECT category FROM applications WHERE id = ?", (application_id,)).fetchone()
+            person = db.execute("SELECT category, phone FROM applications WHERE id = ?", (application_id,)).fetchone()
             if person is None:
                 return False
-            can_send_arrival = provider_for(person["category"], arrival=True) is not None
+            can_send_arrival = bool(person["phone"]) and provider_for(person["category"], arrival=True) is not None
         if action == "arrive":
             changed = db.execute("""
                 UPDATE applications SET
@@ -1148,8 +1153,11 @@ class App(BaseHTTPRequestHandler):
                     arrival_message += f'<small>{account_labels.get(row["arrival_account"], "")}</small>'
                 if row["arrival_code"]:
                     arrival_message += f'<small>{escape(row["arrival_code"])}</small>'
-                if not row["canceled_at"] and row["arrived_at"] and provider_for(row["category"], arrival=True) and delivery in ("new", "failed"):
+                if row["phone"] and not row["canceled_at"] and row["arrived_at"] and provider_for(row["category"], arrival=True) and delivery in ("new", "failed"):
                     arrival_message += self.action_form("send-arrival", person_id, "도착 알림톡 발송")
+            if not row["phone"]:
+                ticket_status = arrival_message = "전화번호 없음 · 발송 제외"
+                ticket_actions = ""
             category = row["category"] or "미분류"
             withdrawn = '<small>참여 취소</small>' if row["canceled_at"] else ""
             records.append(f"""<tr>
@@ -1159,7 +1167,7 @@ class App(BaseHTTPRequestHandler):
               <td data-label="도착 알림톡">{arrival_message}</td>
             </tr>""")
         active_rows = [row for row in rows if row["canceled_at"] is None]
-        unsent_rows = [row for row in active_rows if row["status"] == "new"]
+        unsent_rows = [row for row in active_rows if row["status"] == "new" and row["phone"]]
         ready = [row for row in unsent_rows if provider_for(row["category"])]
         bulk = ""
         if ready:
@@ -1297,7 +1305,7 @@ class App(BaseHTTPRequestHandler):
           <form action="/admin/import" method="post" enctype="multipart/form-data" class="application">
             <input type="hidden" name="csrf" value="{csrf}">
             <div class="panel-heading"><h3>엑셀 명단 등록</h3><a href="/admin/template.xlsx">등록용 빈 양식 ↓</a></div>
-            <p>모든 구분에서 단독 또는 동반을 선택할 수 있습니다. 동반자 정보는 비워도 됩니다. F·G열에 이용인 이름과 휴대전화 번호를 입력하면 연결됩니다. 새 이용인은 H열에 도시락 대상 여부를 선택하면 별도 참가자로 함께 등록됩니다.</p>
+            <p>모든 구분에서 단독 또는 동반을 선택할 수 있습니다. 번호가 없는 참가자와 동반 이용인은 전화번호 칸을 비워 주세요. 명단에는 등록되고 알림톡 발송에서는 제외됩니다. F·G열에 이용인 이름과 휴대전화 번호를 입력하면 연결됩니다. 새 이용인은 H열에 도시락 대상 여부를 선택하면 별도 참가자로 함께 등록됩니다.</p>
             <label>명단 파일 <input type="file" name="roster" accept=".xlsx" required></label>
             <label class="check"><input type="checkbox" name="update_existing" value="yes"> 기존 참가자의 구분·도시락·입력한 동반 정보 업데이트</label>
             <button>엑셀 명단 등록</button>
@@ -1307,7 +1315,7 @@ class App(BaseHTTPRequestHandler):
             <h3>참가자 직접 등록</h3>
             <div class="fields">
               <label>이름<input name="name" maxlength="50" required></label>
-              <label>휴대전화 번호<input name="phone" type="tel" maxlength="20" placeholder="010-1234-5678" required></label>
+              <label>휴대전화 번호 (선택)<input name="phone" type="tel" maxlength="20" placeholder="번호가 없으면 알림톡 발송 제외"></label>
             </div>
             {participant_option_fields()}
             <button>한 명 등록</button>
@@ -1832,7 +1840,7 @@ class App(BaseHTTPRequestHandler):
             self.respond(303, headers={"Location": "/admin/login", "Set-Cookie": self.session_cookie("", 0)})
         elif path == "/admin/participants":
             try:
-                identity = participant(form.get("name", [""])[0], form.get("phone", [""])[0])
+                identity = participant(form.get("name", [""])[0], form.get("phone", [""])[0], phone_optional=True)
                 options = participant_options(form.get("category", [""])[0], form.get("meal_eligible", [""])[0])
                 entry = (*identity, *options)
             except ValueError as error:

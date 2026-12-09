@@ -4,6 +4,7 @@ import unicodedata
 from zipfile import BadZipFile, ZipFile
 
 from openpyxl import Workbook, load_workbook
+from openpyxl.comments import Comment
 from openpyxl.worksheet.datavalidation import DataValidation
 from openpyxl.utils.exceptions import InvalidFileException
 
@@ -78,11 +79,13 @@ def read_roster(data):
                         if mode.value == "동반" and guest.value is None and number_cell.value is None:
                             link = ("동반",)
                         elif mode.value == "동반":
+                            if guest.value is None or number_cell.value is None:
+                                raise ValueError("동반 이용인 이름과 휴대전화 번호를 함께 입력하거나 두 칸 모두 비워 주세요.")
                             link = ("동반", *participant(guest.value, number_cell.value))
                         elif mode.value == "단독" and guest.value is None and number_cell.value is None:
                             link = ("단독",)
                         else:
-                            raise ValueError("동반이면 이용인 이름과 번호를, 단독이면 참석 형태만 입력하세요.")
+                            raise ValueError("참석 형태는 단독 또는 동반으로 입력하세요. 단독이면 동반 이용인 두 칸을 비워 주세요.")
                 except ValueError as error:
                     raise ValueError(f"엑셀 {number}행: {error}") from None
                 if identity in seen:
@@ -112,8 +115,17 @@ def roster_template():
     for column in "EFG":
         sheet.column_dimensions[column].width = 24
     sheet.column_dimensions["G"].number_format = "@"
+    mode_help = "모든 참가자 구분에서 단독 또는 동반을 선택할 수 있습니다. 동반자 정보 없이 동반만 선택해도 됩니다."
+    link_help = "등록된 복지관 이용인과 연결할 때만 이름과 휴대전화 번호를 함께 입력하세요."
+    sheet["E1"].comment = Comment(mode_help, "참가자 관리")
+    for column in ("F1", "G1"):
+        sheet[column].comment = Comment(link_help, "참가자 관리")
     for column, options in (("C", CATEGORIES), ("D", MEAL_OPTIONS), ("E", ("단독", "동반"))):
         validation = DataValidation(type="list", formula1='"' + ",".join(options) + '"', showErrorMessage=True)
+        if column == "E":
+            validation.showInputMessage = True
+            validation.promptTitle = "참석 형태 선택"
+            validation.prompt = mode_help
         validation.errorTitle = "값 확인"
         validation.error = "목록에 있는 항목을 선택해 주세요."
         sheet.add_data_validation(validation)

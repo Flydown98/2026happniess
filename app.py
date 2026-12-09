@@ -1277,7 +1277,7 @@ class App(BaseHTTPRequestHandler):
           <form action="/admin/import" method="post" enctype="multipart/form-data" class="application">
             <input type="hidden" name="csrf" value="{csrf}">
             <div class="panel-heading"><h3>엑셀 명단 등록</h3><a href="/admin/template.xlsx">등록용 빈 양식 ↓</a></div>
-            <p>동반 이용인도 한 행으로 등록하고, 참가자 행에 참석 형태와 동반 이용인 이름·번호를 입력하세요.</p>
+            <p>모든 구분에서 단독 또는 동반을 선택할 수 있습니다. 동반자 정보는 비워도 됩니다. 복지관 이용인과 연결하려면 이용인도 명단에 등록하고, 참가자 행에 이용인 이름과 휴대전화 번호를 함께 입력하세요.</p>
             <label>명단 파일 <input type="file" name="roster" accept=".xlsx" required></label>
             <label class="check"><input type="checkbox" name="update_existing" value="yes"> 기존 참가자의 구분·도시락·입력한 동반 정보 업데이트</label>
             <button>엑셀 명단 등록</button>

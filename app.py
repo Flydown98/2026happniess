@@ -916,8 +916,7 @@ class App(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
-        map_policy = "; frame-src https://www.google.com" if urlsplit(self.path).path.rstrip("/") == "/event" else ""
-        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'self'; media-src blob:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'" + map_policy)
+        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'self'; media-src blob:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
         for key, value in (headers or {}).items():
             self.send_header(key, value)
         self.end_headers()
@@ -1732,12 +1731,13 @@ class App(BaseHTTPRequestHandler):
             if self.authenticated():
                 self.respond(200, roster_template(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                              {"Content-Disposition": 'attachment; filename="participants.xlsx"'})
-        elif path in ("/style.css", "/live.js", "/raffle.js", "/night.webp", "/invitation.webp"):
+        elif path in ("/style.css", "/live.js", "/raffle.js", "/night.webp", "/invitation.webp", "/venue-map.svg"):
             mime = {
                 "/style.css": "text/css; charset=utf-8",
                 "/raffle.js": "text/javascript; charset=utf-8",
                 "/live.js": "text/javascript; charset=utf-8",
                 "/night.webp": "image/webp",
+                "/venue-map.svg": "image/svg+xml",
                 "/invitation.webp": "image/webp",
             }[path]
             self.respond(200, (ROOT / path[1:]).read_bytes(), mime)

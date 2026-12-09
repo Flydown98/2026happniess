@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="660" viewBox="145 -30 720 660" role="img" aria-labelledby="title desc" font-family="Noto Sans CJK KR, Malgun Gothic, sans-serif">
+<title id="title">남양주체육문화센터 실내체육관 진입 약도</title>
+<desc id="desc">남서쪽 입구에서 체육관 서편을 지나거나 북동쪽 입구에서 종합운동장 동편과 남편을 돌아오세요. 운동장 북서쪽의 X 표시 길은 체육관으로 연결되지 않습니다. P는 공영주차장 위치이며 행사 주차 가능 구역은 추후 안내합니다.</desc>
+<defs>
+  <path id="west" d="M393 455 Q421 451 446 442 Q463 435 449 407 Q434 379 440 355 Q442 344 455 341 L499 328 L526 314 Q532 313 534 320 L541 335"/>
+  <path id="east" d="M666 103 Q642 126 626 162 Q612 198 639 221 Q650 232 681 249 Q700 258 703 279 Q719 345 720 391 Q720 427 699 457 Q684 486 647 490 L611 494 Q604 494 593 483 Q575 469 550 462 Q514 451 519 426 L525 416"/>
+  <g id="p"><circle r="12" fill="#326385" stroke="white" stroke-width="2"/><text y="6" text-anchor="middle" fill="white" font-size="17" font-family="sans-serif" font-weight="bold">P</text></g>
+</defs>
+<rect x="145" y="-30" width="720" height="660" fill="#f7f3ea"/>
+<path d="M251 107 Q384 16 500 -8 Q572 -12 622 57 L677 109 L631 178 L741 274 L744 421 Q740 495 693 515 Q549 550 380 512 L328 333Z" fill="#dce6d8"/>
+<g fill="none" stroke="#fffdf8" stroke-width="17">
+  <path d="M197 -30 Q192 75 245 138 L322 329 Q350 411 354 470 L331 541"/>
+  <path d="M145 448 L340 460 L393 455"/><path d="M508 -30 Q594 -4 666 103 Q724 83 865 99"/>
+  <path d="M628 177 Q667 119 726 111"/>
+  <path d="M626 170 Q608 215 588 257 Q572 291 531 314"/>
+  <use href="#west"/><use href="#east"/>
+</g>
+<g fill="#c3d3bd" stroke="#afc1aa" stroke-width="2">
+ <rect x="365" y="85" width="161" height="110" rx="7" transform="rotate(-14 450 140)"/>
+ <rect x="585" y="256" width="109" height="164" rx="52" transform="rotate(-13 640 338)"/>
+</g>
+<g stroke="#edf2e8" fill="none" stroke-width="2">
+ <path d="M379 116 L501 85 L518 160 L397 190Z M442 100 L459 176"/>
+ <rect x="605" y="285" width="69" height="107" rx="2" transform="rotate(-13 640 338)"/>
+</g>
+<path d="M496 351 Q525 336 568 338 L586 401 Q565 423 533 421 L507 404Z" fill="#dbc2ad" stroke="#ba967c" stroke-width="2"/>
+<g fill="none" stroke="#8a4138" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"><use href="#east"/><use href="#west"/><path d="M530 330 L541 335 L545 323 M514 418 L525 416 L529 428"/></g>
+<g fill="#fffdf7" stroke="#8a4138" stroke-width="4"><circle cx="393" cy="455" r="7"/><circle cx="666" cy="103" r="7"/></g>
+<g fill="#263e36" text-anchor="middle" font-size="16" font-weight="700">
+ <text x="641" y="342">종합운동장</text>
+ <text x="740" y="52" font-size="15">남양주시 청소년수련관</text>
+ <text x="297" y="494" font-size="15">다산지금로94번길</text>
+</g>
+<g fill="#793a34" font-weight="bold" font-size="19"><text x="679" y="123">북동쪽 입구</text><text x="270" y="440">남서쪽 입구</text></g>
+<rect x="473" y="359" width="129" height="36" rx="18" fill="#493035"/>
+<text x="537" y="383" text-anchor="middle" fill="white" font-size="18" font-weight="bold">실내체육관</text>
+<g stroke="#aa3d34" stroke-width="5" stroke-linecap="round"><path d="M580 249 L596 265 M596 249 L580 265"/></g>
+<path d="M580 250 L557 228 L500 228" fill="none" stroke="#aa3d34" stroke-width="1.5"/>
+<text x="552" y="221" text-anchor="end" fill="#803a32" font-weight="bold" font-size="16">체육관 연결 없음</text>
+<use href="#p" x="542" y="27"/><use href="#p" x="457" y="281"/><use href="#p" x="720" y="287"/><use href="#p" x="490" y="402"/><use href="#p" x="509" y="444"/><use href="#p" x="675" y="493"/>
+<rect x="145" y="537" width="720" height="93" fill="#fffdf8"/>
+<path d="M174 564 H211" stroke="#8a4138" stroke-width="5"/><text x="223" y="570" fill="#493035" font-size="19">체육관 진입 경로</text>
+<use href="#p" x="451" y="564"/><text x="475" y="570" fill="#263e36" font-size="19">공영주차장 위치</text>
+<text x="174" y="607" fill="#53615c" font-size="17">행사 당일 주차 가능 구역은 추후 안내합니다.</text>
+</svg>

@@ -446,3 +446,15 @@ select {
 .invitation-links a { color: #fff3da; font-size: .92rem; padding: .6rem 0; }
 .invitation-poster { display: block; width: 100%; height: auto; background: #fff; }
 #personal-ticket { scroll-margin-top: .75rem; }
+
+.event-guide { margin: 0; background: #f5f0e8; color: #222d31; }
+.event-guide main { width: min(100%, 44rem); margin: auto; background: white; }
+.event-guide header, .event-guide section { padding: clamp(1.25rem, 5vw, 2.75rem); }
+.event-guide header { background: #312036; color: #fff8ea; }
+.event-guide h1, .event-guide h2 { margin: .4rem 0 .7rem; line-height: 1.2; word-break: keep-all; }
+.event-guide h1 { font-size: clamp(1.8rem, 6vw, 3.1rem); }
+.event-guide p { margin: .5rem 0; line-height: 1.6; }
+.event-guide img { display: block; width: 100%; height: auto; }
+.event-guide nav { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: 1rem; }
+.event-guide nav a { display: inline-flex; align-items: center; min-height: 44px; color: inherit; text-decoration: underline; text-underline-offset: .24em; }
+.event-guide iframe { width: 100%; height: clamp(16rem, 60vw, 23rem); border: 0; margin-top: 1rem; background: #f5f0e8; }

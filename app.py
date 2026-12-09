@@ -916,7 +916,8 @@ class App(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'self'; media-src blob:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+        map_policy = "; frame-src https://www.google.com" if urlsplit(self.path).path.rstrip("/") == "/event" else ""
+        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'self'; media-src blob:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'" + map_policy)
         for key, value in (headers or {}).items():
             self.send_header(key, value)
         self.end_headers()
@@ -1642,6 +1643,8 @@ class App(BaseHTTPRequestHandler):
         path = parsed.path
         if path == "/":
             self.respond(302, headers={"Location": "/admin"})
+        elif path in ("/event", "/event/"):
+            self.respond(200, (ROOT / "event.html").read_bytes(), "text/html; charset=utf-8")
         elif path == "/healthz":
             with database() as db:
                 db.execute("SELECT 1 FROM applications LIMIT 1").fetchone()

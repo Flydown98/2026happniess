@@ -1148,10 +1148,7 @@ class App(BaseHTTPRequestHandler):
                     meal += self.action_form("cancel-meal", person_id, "도시락 수령 취소")
             if not row["canceled_at"]:
                 if not row["arrived_at"]:
-                    if check_in_open():
-                        arrival += self.action_form("arrive", person_id, "참여 확인")
-                    else:
-                        arrival += "<small>12월 17일 오후 4시부터 접수</small>"
+                    arrival += self.action_form("arrive", person_id, "참여 확인")
                 elif row["meal_eligible"] and not row["meal_at"]:
                     meal += self.action_form("meal", person_id, "도시락 수령 확인")
             participation = self.action_form("withdraw", person_id, "참여 취소")
@@ -1502,9 +1499,6 @@ class App(BaseHTTPRequestHandler):
             else:
                 self.messages_redirect(event="ticket-state-changed")
         else:
-            if action == "arrive" and not check_in_open():
-                self.admin_redirect(event="before-opening")
-                return
             changed = record_on_site(action, int(person_id))
             if action in ("arrive", "meal"):
                 query = urlencode({"event": action if changed else "state-changed", "open": person_id})
@@ -1544,7 +1538,6 @@ class App(BaseHTTPRequestHandler):
                     "cancel-arrival": "참여 확인을 취소했습니다.",
                     "arrive": "참여 확인을 완료했습니다.",
                     "meal": "도시락 수령을 확인했습니다.",
-                    "before-opening": "현장 참여 확인은 12월 17일 오후 4시부터 가능합니다.",
                     "cancel-meal": "도시락 수령 확인을 취소했습니다.",
                     "deleted": "명단에서 참가자를 영구 삭제했습니다.",
                     "participant-updated": "참가자 정보를 저장했습니다.",

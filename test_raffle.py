@@ -27,3 +27,25 @@ class RaffleTest(TestCase):
             self.assertEqual(app.draw_winner(2), "drawn")
             with app.database() as db:
                 self.assertEqual([r[0] for r in db.execute("SELECT person_id FROM raffle_winners ORDER BY round")], [1, 4])
+
+    def test_rolling_screen_uses_current_checked_in_pool(self):
+        import json
+        from unittest.mock import Mock
+        with TemporaryDirectory() as folder, patch.object(app, "DB", Path(folder) / "roster"):
+            app.init_database()
+            for i, name in enumerate(("참석자", "미참석자", "늦은참석자"), 1):
+                app.insert_participants([(name, f"0100000000{i}", "기타", True)])
+            handler = Mock()
+            def displayed():
+                app.App.raffle_state(handler, False)
+                return json.loads(handler.respond.call_args.args[1])["candidates"]
+            app.record_on_site("arrive", 1)
+            self.assertEqual(app.draw_winner(1, operation="start"), "rolling")
+            self.assertEqual(displayed(), ["참석자"])
+            app.record_on_site("arrive", 3)
+            app.record_on_site("cancel-arrival", 1)
+            self.assertEqual(displayed(), ["늦은참석자"])
+            self.assertEqual(app.draw_winner(1, operation="stop"), "drawn")
+            app.record_on_site("arrive", 1)
+            self.assertEqual(app.draw_winner(2, operation="start"), "rolling")
+            self.assertEqual(displayed(), ["참석자"])

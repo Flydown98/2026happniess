@@ -330,9 +330,9 @@ DEMO_PLAYERS = {1: "김하늘(1001)", 2: "이봄(2002)", 3: "박지우(3003)", 4
 def raffle_candidates(db, demo):
     if demo:
         used = {r[0] for r in db.execute("SELECT person_id FROM demo_winners")}
-        return {key: name for key, name in DEMO_PLAYERS.items() if key not in used}
-    rows = db.execute("SELECT a.id, a.name, a.phone " + RAFFLE_POOL + " ORDER BY a.id")
-    return {r["id"]: f"{r['name']}({r['phone'][-4:]})" for r in rows}
+        return {key: label.rpartition("(")[0] for key, label in DEMO_PLAYERS.items() if key not in used}
+    rows = db.execute("SELECT a.id, a.name " + RAFFLE_POOL + " ORDER BY a.id")
+    return {r["id"]: r["name"] for r in rows}
 
 
 def draw_winner(expected_round, demo=False, epoch=None, operation="draw"):
@@ -1084,6 +1084,7 @@ class App(BaseHTTPRequestHandler):
         with database() as db:
             db.execute("BEGIN")
             session = db.execute("SELECT * FROM raffle_sessions WHERE mode=?", (mode,)).fetchone()
+            candidates = list(raffle_candidates(db, demo).values()) if session["rolling"] else []
             if demo:
                 row = db.execute("SELECT * FROM demo_winners ORDER BY round DESC LIMIT 1").fetchone()
                 label = DEMO_PLAYERS[row["person_id"]] if row else ""
@@ -1095,7 +1096,7 @@ class App(BaseHTTPRequestHandler):
                 name = (row["name"] or "삭제된 참가자") if row else ""
                 suffix = (row["suffix"] or "") if row else ""
         rolling = session["rolling"]
-        payload = {"epoch": session["epoch"], "phase": "rolling" if rolling else "winner" if row else "idle",
+        payload = {"candidates": candidates, "epoch": session["epoch"], "phase": "rolling" if rolling else "winner" if row else "idle",
                    "round": rolling or (row["round"] if row else 1), "name": "" if rolling else name,
                    "suffix": "" if rolling else suffix, "passed": bool(row and row["passed"] and not rolling),
                    "elapsed": max(0, int(time.time()*1000) - session["stopped_ms"])}

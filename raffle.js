@@ -1,140 +1,104 @@
-let audioContext;
-let rollTimer;
-let phase = "idle";
-const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
-const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
-
-function tone(hz, length, volume, wave = "sine") {
-    if (audioContext?.state !== "running") return;
-    const oscillator = audioContext.createOscillator();
-    const gain = audioContext.createGain();
-    const now = audioContext.currentTime;
-    oscillator.type = wave;
+const stage = document.querySelector(".raffle-show");
+const reels = stage.querySelector(".name-reels");
+const caption = stage.querySelector(".show-result");
+const roundLabel = stage.querySelector(".show-round");
+const reduce = matchMedia("(prefers-reduced-motion: reduce)");
+const alphabet = Array.from("행복지킴이최정김박신윤서현영은준환예민서진수빈훈");
+let lastKey = "";
+let generation = 0;
+let sound;
+function chime(hz) {
+    if (sound?.state !== "running") return;
+    const oscillator = sound.createOscillator(), gain = sound.createGain();
     oscillator.frequency.value = hz;
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.exponentialRampToValueAtTime(volume, now + 0.01);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + length);
-    oscillator.connect(gain).connect(audioContext.destination);
-    oscillator.start(now);
-    oscillator.stop(now + length);
+    gain.gain.setValueAtTime(.09, sound.currentTime);
+    gain.gain.exponentialRampToValueAtTime(.001, sound.currentTime + .38);
+    oscillator.connect(gain).connect(sound.destination);
+    oscillator.start(); oscillator.stop(sound.currentTime + .4);
 }
+
+function display(state) {
+    const key = JSON.stringify([state.epoch, state.round, state.phase, state.name, state.passed, state.suffix]);
+    if (lastKey === key) return;
+    lastKey = key;
+    const run = ++generation;
+    const winning = state.phase === "winner";
+    const letters = Array.from(winning ? state.name : "행운권");
+    const delay = Math.min(650, 2700 / letters.length);
+    roundLabel.textContent = "제 " + state.round + " 회";
+    caption.textContent = winning ? "당첨자 공개" : state.phase === "rolling" ? "추첨 중" : "추첨을 기다려 주세요";
+    stage.dataset.phase = state.phase;
+    reels.style.setProperty("--columns", Math.min(letters.length, 10));
+    const oldCells = Array.from(reels.children);
+    for (const [index, letter] of letters.entries()) {
+        const cell = oldCells[index] || document.createElement("div");
+        if (!cell.parentNode) reels.append(cell);
+        cell.className = "letter-cell";
+        function settle(animate = false) {
+            const glyph = document.createElement("span");
+            glyph.textContent = letter;
+            if (animate) glyph.className = "landing-letter";
+            cell.replaceChildren(glyph);
+            cell.classList.add("settled");
+        }
+        const remaining = 850 + delay * index - state.elapsed;
+        if (state.phase === "idle" || (winning && (remaining <= 0 || reduce.matches))) {
+            settle(); continue;
+        }
+        if (!cell.querySelector(".letter-strip")) {
+            const strip = document.createElement("div");
+            strip.className = "letter-strip";
+            strip.style.animationDuration = (600 + (index % 4) * 67) + "ms";
+            for (let j = 0; j <= 6; j++) {
+                const symbol = document.createElement("span");
+                symbol.textContent = alphabet[(index * 5 + (j % 6) * 3 + state.round) % alphabet.length];
+                strip.append(symbol);
+            }
+            cell.replaceChildren(strip);
+        }
+        if (winning) setTimeout(() => {
+            if (generation !== run) return;
+            settle(true); chime(520 + index % 6 * 95);
+        }, remaining);
+    }
+    oldCells.slice(letters.length).forEach(cell => cell.remove());
+    if (winning) {
+        setTimeout(() => {
+            if (generation !== run) return;
+            caption.textContent = (state.passed ? "부재 패스 · " : "당첨 · ") + state.name +
+                (state.suffix ? " (" + state.suffix + ")" : "");
+            stage.dataset.phase = state.passed ? "passed" : "revealed";
+        }, reduce.matches ? 0 : Math.max(0, 1000 + delay * (letters.length - 1) - state.elapsed));
+    }
+}
+async function sync() {
+    const notice = document.getElementById("stage-network");
+    try {
+        const response = await fetch("/admin/raffle/state?mode=" + stage.dataset.mode, {
+            cache: "no-store", signal: AbortSignal.timeout(6500)
+        });
+        if (!response.ok || response.redirected) throw Error();
+        display(await response.json());
+        if (notice) notice.textContent = "";
+    } catch {
+        if (notice) notice.textContent = "연결 확인 중 · 로그인 상태를 확인해 주세요";
+    } finally { setTimeout(sync, 550); }
+}
+sync();
 
 const music = document.getElementById("raffle-audio");
-let trackUrl;
+let track;
 document.getElementById("raffle-track")?.addEventListener("change", event => {
-    if (trackUrl) URL.revokeObjectURL(trackUrl);
+    if (track) URL.revokeObjectURL(track);
     const file = event.target.files[0];
-    if (!file) {
-        music.removeAttribute("src");
-        music.load();
-        music.hidden = true;
-        return;
+    if (file) {
+        track = URL.createObjectURL(file); music.src = track; music.volume = .35;
     }
-    trackUrl = URL.createObjectURL(file);
-    music.src = trackUrl;
-    music.volume = .35;
-    music.hidden = false;
 });
-
-async function submitRound(form, submitter) {
-    const fields = new FormData(form);
-    if (submitter?.name) fields.set(submitter.name, submitter.value);
-    const response = await fetch(form.action, {
-        method: "POST", body: new URLSearchParams(fields),
-        signal: window.AbortSignal?.timeout?.(15000),
-    });
-    if (!response.ok || !response.redirected) throw Error("draw");
-    const page = new DOMParser().parseFromString(await response.text(), "text/html");
-    const panel = page.getElementById("live-raffle");
-    if (!panel) throw Error("session");
-    return {panel, url: response.url};
-}
-
-function reveal(result) {
-    document.getElementById("live-raffle").replaceWith(result.panel);
-    history.replaceState(null, "", result.url);
-    phase = "idle";
-    document.body.removeAttribute("data-drawing");
-}
-
-document.addEventListener("submit", async event => {
-    const form = event.target;
-    if (!form.closest("#live-raffle")) return;
-    event.preventDefault();
-    const stage = form.closest(".draw-stage");
-    if (!stage) {
-        if (phase !== "idle") return;
-        phase = "saving";
-        document.body.setAttribute("data-drawing", "");
-        try { reveal(await submitRound(form, event.submitter)); }
-        catch { location.reload(); }
-        return;
-    }
-    const name = stage.querySelector(".draw-name");
-    const caption = stage.querySelector(".draw-caption");
-    const button = form.querySelector("button");
-    const reels = [...stage.querySelectorAll(".slot")];
-    const names = Array.from(stage.querySelectorAll("option"), option => option.textContent);
-    function tick() {
-        if (!reducedMotion.matches) name.textContent = names[Math.floor(Math.random() * names.length)];
-        for (const reel of reels) {
-            if (!reel.classList.contains("landed") && !reducedMotion.matches)
-                reel.firstElementChild.textContent = Math.floor(Math.random() * 10);
-        }
-    }
-    if (phase === "idle") {
-        if (!names.length) return;
-        try {
-            audioContext ||= new (window.AudioContext || window.webkitAudioContext)();
-            audioContext.resume().catch(() => {});
-        } catch { /* Visuals also run without audio. */ }
-        if (trackUrl && music.paused) music.play().catch(() => {});
-        document.body.setAttribute("data-drawing", "");
-        phase = "rolling";
-        stage.classList.add("rolling");
-        name.textContent = "추첨 중";
-        caption.textContent = "멈추기를 눌러 주세요";
-        button.textContent = "멈추기";
-        let beat = 0;
-        rollTimer = setInterval(() => {
-            tick();
-            tone(beat++ % 4 ? 125 : 85, .07, .14, "triangle");
-            if (beat % 2 === 0) tone(620, .035, .035);
-        }, 115);
-        return;
-    }
-    if (phase !== "rolling") return;
-    phase = "stopping";
-    clearInterval(rollTimer);
-    button.disabled = true;
-    button.textContent = "당첨자 확인 중";
-    caption.textContent = "잠시 후 공개됩니다";
-    const land = async () => {
-        for (const [index, reel] of reels.entries()) {
-            for (let step = 0; step < 3; step++) {
-                tick();
-                await wait(95 + index * 70);
-            }
-            reel.classList.add("landed");
-            reel.firstElementChild.textContent = "7";
-            tone([659, 784, 988][index], .31, .15);
-        }
-        await wait(450);
-    };
-    try {
-        const [result] = await Promise.all([submitRound(form), land()]);
-        reveal(result);
-        if (new URL(result.url).searchParams.get("result") === "drawn") {
-            result.panel.querySelector(".draw-stage").classList.add("jackpot");
-            [784, 988, 1175, 1568].forEach((hz, i) => setTimeout(() => tone(hz, .34, .095), i * 100));
-        }
-    } catch {
-        stage.classList.remove("rolling");
-        name.textContent = "결과 확인 필요";
-        caption.textContent = "연결 후 추첨 기록을 확인하세요.";
-        button.textContent = "결과 다시 열기";
-        button.disabled = false;
-        button.type = "button";
-        button.onclick = () => location.reload();
-    }
+document.getElementById("fullscreen")?.addEventListener("click", async () => {
+    const request = document.documentElement.requestFullscreen?.();
+    if (request) request.catch(() => {});
+    if (track) music.play().catch(() => {});
+    const Audio = window.AudioContext || window.webkitAudioContext;
+    if (Audio) { sound ||= new Audio(); await sound.resume(); }
 });

@@ -1,5 +1,6 @@
 import hmac
 import hashlib
+import json
 import logging
 import os
 import re
@@ -198,7 +199,10 @@ def init_database():
             db.execute("""DELETE FROM raffle_winners WHERE NOT EXISTS (
                 SELECT 1 FROM raffle_winners WHERE drawn_at >= '2026-12-08 12:03:00')""")
         db.execute("CREATE TABLE IF NOT EXISTS raffle_sessions(mode TEXT PRIMARY KEY, epoch INTEGER NOT NULL)")
-        db.executemany("INSERT OR IGNORE INTO raffle_sessions VALUES (?, 1)", [("live",), ("demo",)])
+        db.executemany("INSERT OR IGNORE INTO raffle_sessions(mode,epoch) VALUES (?, 1)", [("live",), ("demo",)])
+        if "rolling" not in {r["name"] for r in db.execute("PRAGMA table_info(raffle_sessions)")}:
+            db.execute("ALTER TABLE raffle_sessions ADD COLUMN rolling INTEGER NOT NULL DEFAULT 0")
+            db.execute("ALTER TABLE raffle_sessions ADD COLUMN stopped_ms INTEGER NOT NULL DEFAULT 0")
         db.execute("""CREATE TABLE IF NOT EXISTS demo_winners (
             round INTEGER PRIMARY KEY, person_id INTEGER NOT NULL UNIQUE, passed INTEGER NOT NULL DEFAULT 0,
             drawn_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
@@ -331,19 +335,27 @@ def raffle_candidates(db, demo):
     return {r["id"]: f"{r['name']}({r['phone'][-4:]})" for r in rows}
 
 
-def draw_winner(expected_round, demo=False, epoch=None):
+def draw_winner(expected_round, demo=False, epoch=None, operation="draw"):
+    mode = "demo" if demo else "live"
     table = "demo_winners" if demo else "raffle_winners"
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
-        if epoch is not None and str(db.execute("SELECT epoch FROM raffle_sessions WHERE mode=?",
-                ("demo" if demo else "live",)).fetchone()[0]) != epoch:
+        session = db.execute("SELECT * FROM raffle_sessions WHERE mode=?", (mode,)).fetchone()
+        if epoch is not None and str(session["epoch"]) != epoch:
             return "already-drawn"
         next_round = db.execute(f"SELECT COALESCE(MAX(round), 0) + 1 FROM {table}").fetchone()[0]
         if expected_round != next_round:
             return "already-drawn"
+        if operation == "stop" and session["rolling"] != expected_round:
+            return "already-drawn"
         candidates = raffle_candidates(db, demo)
         if not candidates:
+            db.execute("UPDATE raffle_sessions SET rolling=0 WHERE mode=?", (mode,))
             return "empty"
+        if operation == "start":
+            db.execute("UPDATE raffle_sessions SET rolling=? WHERE mode=?", (expected_round, mode))
+            return "rolling"
+        db.execute("UPDATE raffle_sessions SET rolling=0, stopped_ms=? WHERE mode=?", (int(time.time()*1000), mode))
         winner = secrets.choice(list(candidates))
         db.execute(f"INSERT INTO {table}(round, person_id) VALUES (?, ?)", (next_round, winner))
     return "drawn"
@@ -1067,11 +1079,46 @@ class App(BaseHTTPRequestHandler):
             <tbody id="live-notices" data-live>{''.join(records) or '<tr><td colspan="4">표시할 참가자가 없습니다.</td></tr>'}</tbody>
             </table></div>""", layout="dashboard")
 
+    def raffle_state(self, demo):
+        mode = "demo" if demo else "live"
+        with database() as db:
+            db.execute("BEGIN")
+            session = db.execute("SELECT * FROM raffle_sessions WHERE mode=?", (mode,)).fetchone()
+            if demo:
+                row = db.execute("SELECT * FROM demo_winners ORDER BY round DESC LIMIT 1").fetchone()
+                label = DEMO_PLAYERS[row["person_id"]] if row else ""
+                name, _, suffix = label.rpartition("(")
+                suffix = suffix.rstrip(")")
+            else:
+                row = db.execute("""SELECT w.round,w.passed,a.name,substr(a.phone,-4) AS suffix FROM raffle_winners w
+                    LEFT JOIN applications a ON a.id=w.person_id ORDER BY w.round DESC LIMIT 1""").fetchone()
+                name = (row["name"] or "삭제된 참가자") if row else ""
+                suffix = (row["suffix"] or "") if row else ""
+        rolling = session["rolling"]
+        payload = {"epoch": session["epoch"], "phase": "rolling" if rolling else "winner" if row else "idle",
+                   "round": rolling or (row["round"] if row else 1), "name": "" if rolling else name,
+                   "suffix": "" if rolling else suffix, "passed": bool(row and row["passed"] and not rolling),
+                   "elapsed": max(0, int(time.time()*1000) - session["stopped_ms"])}
+        self.respond(200, json.dumps(payload).encode(), "application/json")
+
+    def raffle_screen(self, demo):
+        mode = "demo" if demo else "live"
+        heading = "테스트 룰렛" if demo else "행운권 추첨"
+        body = f"""<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+        <title>{heading} · 관객 화면</title><link rel="stylesheet" href="/style.css"><script defer src="/raffle.js"></script>
+        <body class="projection"><main class="raffle-show" data-mode="{mode}">
+        <header><span>2026 행복지킴이의 밤</span><h1>{heading}</h1></header>
+        <p class="show-round"></p><div class="name-reels" aria-hidden="true"></div><p class="show-result" aria-live="polite"></p>
+        </main><aside class="projection-tools"><label>배경음악 선택<input id="raffle-track" type="file" accept="audio/*"></label>
+        <audio id="raffle-audio" loop></audio><button id="fullscreen">전체화면 · 소리 켜기</button></aside>
+        <p id="stage-network" role="status"></p></body></html>"""
+        self.respond(200, body.encode(), "text/html; charset=utf-8")
+
     def show_raffle(self, result="", reveal="", demo=False):
         mode = "demo" if demo else "live"
         with database() as db:
             db.execute("BEGIN")
-            epoch = db.execute("SELECT epoch FROM raffle_sessions WHERE mode=?", (mode,)).fetchone()[0]
+            epoch, rolling = db.execute("SELECT epoch, rolling FROM raffle_sessions WHERE mode=?", (mode,)).fetchone()
             candidates = raffle_candidates(db, demo)
             if demo:
                 winners = db.execute("SELECT * FROM demo_winners ORDER BY round DESC").fetchall()
@@ -1081,21 +1128,16 @@ class App(BaseHTTPRequestHandler):
         next_round = winners[0]["round"] + 1 if winners else 1
         hidden = f'<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="mode" value="{mode}"><input type="hidden" name="epoch" value="{epoch}">'
         items = []
-        title = "행운의 주인공은?"
-        subtitle = "행복지킴이의 밤"
         for w in winners:
             if demo:
                 identity = DEMO_PLAYERS[w["person_id"]]
             else:
                 identity = f"{w['name']}({w['phone'][-4:]})" if w["name"] else "삭제된 참가자"
             label = "부재 패스" if w["passed"] else "당첨"
-            if str(w["round"]) == reveal or (not reveal and w["round"] == next_round - 1):
-                title, subtitle = escape(identity), f'{w["round"]}회 · {label}'
             pass_button = "" if w["passed"] else f"""<form action="/admin/raffle" method="post">{hidden}
                 <input type="hidden" name="round" value="{w['round']}"><button class="button-quiet" name="operation" value="pass">부재 패스</button></form>"""
             items.append(f"<li><strong>{w['round']}회 · {escape(identity)}</strong><small>{label} · {kst(w['drawn_at'])}</small>{pass_button}</li>")
         message = {"already-drawn": "이미 처리된 회차입니다.", "empty": "추첨할 참가자가 없습니다."}.get(result, "")
-        names = "".join(f"<option>{escape(label)}</option>" for label in candidates.values())
         reset_label = "테스트 기록 초기화" if demo else "실제 추첨 기록 초기화"
         reset = f"""<details><summary>{reset_label}</summary><form action="/admin/raffle" method="post">{hidden}
           <input type="hidden" name="round" value="{next_round}">
@@ -1104,21 +1146,17 @@ class App(BaseHTTPRequestHandler):
         heading = "테스트 룰렛" if demo else "행운권 추첨"
         switch = '<a href="/admin/raffle">실제 행운권 추첨으로</a>' if demo else '<a href="/admin/raffle?mode=demo">테스트 룰렛 · 가상 5명</a>'
         self.render(heading, f"""
-          <div class="raffle-tools">{switch}<label>천록담 배경음악 파일 선택<input type="file" id="raffle-track" accept="audio/*"></label>
-              <audio id="raffle-audio" controls loop hidden></audio></div>
+          <div class="raffle-tools">{switch}<a href="/admin/raffle/screen?mode={mode}" target="_blank" rel="noopener">관객 전광판 열기 ↗</a></div>
+          <section class="raffle-show controller-show" data-mode="{mode}">
+            <p class="show-round"></p><div class="name-reels" aria-hidden="true"></div><p class="show-result" aria-live="polite"></p>
+          </section>
           <div id="live-raffle" data-live class="raffle-panel">
-            <section class="draw-stage">
-              <p class="draw-round">{heading} · 제 {next_round} 회 · 대상 {len(candidates)}명</p>
-              <div class="slot-machine" aria-hidden="true">{'<div class="slot"><b>7</b></div>' * 3}</div>
-              <div class="draw-window"><div class="draw-name">{title}</div></div>
-              <p class="draw-caption">{subtitle}</p>
-              <form action="/admin/raffle" method="post">{hidden}
+            <form action="/admin/raffle" method="post">{hidden}
                 <input type="hidden" name="round" value="{next_round}">
-                <button class="draw-button"{'' if candidates else ' disabled'}>룰렛 시작</button>
-              </form>
-              <datalist id="draw-names">{names}</datalist>
-              <noscript>애니메이션 없이 한 명을 즉시 추첨합니다.</noscript>
-            </section>
+                <button name="operation" value="{'stop' if rolling else 'start'}"{'' if candidates or rolling else ' disabled'}>
+                {'멈추고 당첨자 공개' if rolling else '추첨 시작'}</button>
+                <span>제 {next_round}회 · 대상 {len(candidates)}명</span>
+            </form>
             <p role="status">{message}</p><h2>당첨 결과</h2>
             {('<ul>' + ''.join(items) + '</ul>') if items else '<p>아직 당첨자가 없습니다.</p>'}{reset}
           </div>""", layout="dashboard")
@@ -1703,6 +1741,13 @@ class App(BaseHTTPRequestHandler):
                 }.get(query.get("event", [""])[0], "")
                 self.show_admin(notice, search=query.get("q", [""])[0][:80].strip().casefold(),
                                 attendance=query.get("attendance", [""])[0])
+        elif path in ("/admin/raffle/screen", "/admin/raffle/state"):
+            if self.authenticated():
+                demo = parse_qs(parsed.query).get("mode") == ["demo"]
+                if path.endswith("/state"):
+                    self.raffle_state(demo)
+                else:
+                    self.raffle_screen(demo)
         elif path == "/admin/raffle":
             if self.authenticated():
                 query = parse_qs(parsed.query)
@@ -1899,8 +1944,8 @@ class App(BaseHTTPRequestHandler):
             if not re.fullmatch(r"[1-9][0-9]{0,17}", number) or not epoch.isdecimal():
                 self.respond(400)
                 return
-            if operation == "draw":
-                result = draw_winner(int(number), demo, epoch)
+            if operation in ("start", "stop", "draw"):
+                result = draw_winner(int(number), demo, epoch, operation)
             elif operation in ("reset", "pass"):
                 table = "demo_winners" if demo else "raffle_winners"
                 with database() as db:
@@ -1918,7 +1963,7 @@ class App(BaseHTTPRequestHandler):
                         result = "already-drawn"
                     else:
                         db.execute(f"DELETE FROM {table}")
-                        db.execute("UPDATE raffle_sessions SET epoch=epoch+1 WHERE mode=?", (mode,))
+                        db.execute("UPDATE raffle_sessions SET epoch=epoch+1,rolling=0,stopped_ms=0 WHERE mode=?", (mode,))
                         result, number = "reset", ""
             else:
                 self.respond(400)

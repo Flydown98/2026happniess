@@ -3,7 +3,9 @@ const reels = stage.querySelector(".name-reels");
 const caption = stage.querySelector(".show-result");
 const roundLabel = stage.querySelector(".show-round");
 const reduce = matchMedia("(prefers-reduced-motion: reduce)");
-let rollTimer;
+let frame;
+let activeNames = [];
+const suffix = stage.querySelector(".phone-suffix");
 let lastKey = "";
 let generation = 0;
 let sound;
@@ -22,82 +24,78 @@ function display(state) {
     if (lastKey === key) return;
     lastKey = key;
     const run = ++generation;
-    clearInterval(rollTimer);
+    cancelAnimationFrame(frame);
     const winning = state.phase === "winner";
+    const rolling = state.phase === "rolling";
     const letters = Array.from(winning ? state.name : "행운권");
-    const delay = Math.min(650, 2700 / letters.length);
-    roundLabel.textContent = "제 " + state.round + " 회";
-    caption.textContent = winning ? "당첨자 공개" : state.phase === "rolling" ? "추첨 중" : "추첨을 기다려 주세요";
+    if (rolling) activeNames = state.candidates.map(name => Array.from(name));
+    if (!rolling && !winning) activeNames = [];
+    const words = activeNames.length ? activeNames : [letters];
+    const width = rolling ? Math.max(1, ...words.map(word => word.length)) : letters.length;
+    const columns = Math.min(width, 10);
+    stage.style.setProperty("--columns", columns);
+    stage.style.setProperty("--rows", Math.ceil(width / columns));
+    roundLabel.textContent = roundLabel.dataset.heading + " · 제 " + state.round + "회";
+    caption.textContent = rolling ? "추첨 중" : winning ? "당첨자 공개 중" : "추첨을 기다려 주세요";
+    suffix.textContent = "";
     stage.dataset.phase = state.phase;
-    if (state.phase === "rolling") {
-        const names = state.candidates;
-        if (!names.length) {
-            reels.replaceChildren();
-            caption.textContent = "추첨 대상이 없습니다";
-            return;
-        }
-        const words = names.map(name => Array.from(name));
-        const width = Math.max(...words.map(chars => chars.length));
-        reels.style.setProperty("--columns", Math.min(width, 10));
-        const cells = Array.from({length: width}, () => {
-            const cell = document.createElement("div");
-            cell.className = "letter-cell";
-            return cell;
-        });
-        reels.replaceChildren(...cells);
-        let cursor = state.round % words.length;
-        function advance() {
-            const current = words[cursor];
-            cursor = (cursor + 1) % words.length;
-            const next = words[cursor];
-            cells.forEach((cell, index) => {
-                const strip = document.createElement("div");
-                for (const word of [current, next]) {
-                    const glyph = document.createElement("span");
-                    glyph.textContent = word[index] || "\u00a0";
-                    glyph.style.display = "block";
-                    strip.append(glyph);
-                }
-                cell.replaceChildren(strip);
-                if (!reduce.matches) strip.animate([{transform:"translateY(0)"}, {transform:"translateY(-50%)"}],
-                    {duration: 260, easing: "ease-in-out", fill: "forwards"});
-            });
-        }
-        advance();
-        rollTimer = setInterval(advance, reduce.matches ? 800 : 300);
+    reels.replaceChildren();
+    if (rolling && !activeNames.length) {
+        caption.textContent = "추첨 대상이 없습니다";
         return;
     }
-    reels.style.setProperty("--columns", Math.min(letters.length, 10));
-    const oldCells = Array.from(reels.children);
-    for (const [index, letter] of letters.entries()) {
-        const cell = oldCells[index] || document.createElement("div");
-        if (!cell.parentNode) reels.append(cell);
+    const cells = Array.from({length: width}, () => {
+        const cell = document.createElement("div");
         cell.className = "letter-cell";
-        function settle(animate = false) {
-            const glyph = document.createElement("span");
-            glyph.textContent = letter;
-            if (animate) glyph.className = "landing-letter";
-            cell.replaceChildren(glyph);
-            cell.classList.add("settled");
+        const strip = document.createElement("div");
+        strip.className = "fast-strip";
+        strip.append(document.createElement("span"), document.createElement("span"));
+        cell.append(strip);
+        reels.append(cell);
+        return {cell, strip, landed: false};
+    });
+    const started = performance.now();
+    let lastStep = -1;
+    function animate(now) {
+        if (run !== generation) return;
+        const elapsed = now - started;
+        const stepTime = reduce.matches ? 750 : 48;
+        const position = elapsed / stepTime;
+        const step = Math.floor(position);
+        let spinning = false;
+        for (const [index, reel] of cells.entries()) {
+            if (reel.landed) continue;
+            const stopAt = 850 + index * Math.min(650, 2700 / width);
+            if ((!rolling && !winning) || (winning && (reduce.matches || state.elapsed + elapsed >= stopAt))) {
+                const glyph = document.createElement("span");
+                glyph.textContent = letters[index];
+                if (winning && state.elapsed < stopAt && !reduce.matches) {
+                    glyph.className = "landing-letter";
+                    chime(520 + index % 6 * 95);
+                }
+                reel.cell.replaceChildren(glyph);
+                reel.cell.classList.add("settled");
+                reel.landed = true;
+            } else {
+                spinning = true;
+                if (step !== lastStep) {
+                    const current = (state.round + step) % words.length;
+                    reel.strip.children[0].textContent = words[current][index] || " ";
+                    reel.strip.children[1].textContent = words[(current + 1) % words.length][index] || " ";
+                }
+                if (!reduce.matches) reel.strip.style.transform = "translateY(-" + ((position - step) * 50) + "%)";
+            }
         }
-        const remaining = 850 + delay * index - state.elapsed;
-        if (state.phase === "idle" || (winning && (remaining <= 0 || reduce.matches))) {
-            settle(); continue;
-        }
-        if (winning) setTimeout(() => {
-            if (generation !== run) return;
-            settle(true); chime(520 + index % 6 * 95);
-        }, remaining);
-    }
-    oldCells.slice(letters.length).forEach(cell => cell.remove());
-    if (winning) {
-        setTimeout(() => {
-            if (generation !== run) return;
-            caption.textContent = (state.passed ? "부재 패스 · " : "당첨 · ") + state.name +
-                (state.suffix ? " (" + state.suffix + ")" : "");
+        lastStep = step;
+        if (spinning) frame = requestAnimationFrame(animate);
+        else if (winning) {
+            suffix.textContent = state.suffix ? "(" + state.suffix + ")" : "";
+            caption.textContent = (state.passed ? "부재 패스 · " : "당첨 · ") + state.name + " " + suffix.textContent;
             stage.dataset.phase = state.passed ? "passed" : "revealed";
-        }, reduce.matches ? 0 : Math.max(0, 1000 + delay * (letters.length - 1) - state.elapsed));
+            if (state.passed) roundLabel.textContent += " · 부재 패스";
+        }
     }
+    animate(started);
 }
 async function sync() {
     const notice = document.getElementById("stage-network");

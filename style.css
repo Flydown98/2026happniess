@@ -486,3 +486,33 @@ select {
 .landing-letter {display:block; animation:letter-brake .48s cubic-bezier(.18,.75,.18,1) both;}
 @keyframes letter-brake { from {transform:translateY(85%);} 72% {transform:translateY(-6%);} to {transform:translateY(0);} }
 @media(prefers-reduced-motion:reduce){.landing-letter {animation:none;}}
+
+/* Auditorium projection and its operator preview share one invitation design. */
+.projection {background:#fff;color:#075a4b;}
+.raffle-show {
+  color:#084f45; border:2px solid #bb9957; box-shadow:inset 0 0 0 6px #fff,inset 0 0 0 7px #dfc795;
+  background:radial-gradient(ellipse at 0 0,#e5f4ed 0,transparent 36%),radial-gradient(ellipse at 100% 100%,#fcf3da 0,transparent 38%),#fff;
+  gap:clamp(.45rem,2.1vh,1.8rem);
+}
+.raffle-show .gala-title {letter-spacing:normal;color:#12695a;}
+.gala-title>span {display:inline-block;font-size:clamp(.95rem,1.85vw,2.3rem);letter-spacing:.14em;font-weight:700;}
+.raffle-show .gala-title h1 {font-family:Georgia,"Noto Serif CJK KR",serif;font-weight:700;color:#125c50;line-height:1.22;font-size:clamp(1.65rem,4.4vw,5.8rem);letter-spacing:-.04em;}
+.gala-title em {color:#966e2c;font-weight:normal;}
+.gala-title small {font-size:.48em;white-space:nowrap;color:#007960;}
+.raffle-show .show-round {color:#74603b;font-weight:650;font-size:clamp(.95rem,1.6vw,2rem);}
+.winner-line {--unit:min(14vw,calc(22vh / var(--rows,1)),calc(84vw / (var(--columns,3) + 3.7)));font-size:var(--unit);display:flex;align-items:center;justify-content:center;gap:.1em;max-width:100%;}
+.raffle-show .name-reels {font-size:inherit;background:linear-gradient(135deg,#ecdaab,#a77d35 50%,#f1dfb8);box-shadow:0 .05em .14em #725d2629;border-radius:.09em;}
+.raffle-show .letter-cell {color:#006650;background:linear-gradient(#e9e9da,#fff 28%,#fff 74%,#f5edd9);border-radius:.055em;}
+.fast-strip span {display:block;height:1.18em;}
+.fast-strip {filter:blur(.027em);will-change:transform;}
+.phone-suffix {color:#006650;font:750 .82em/1.1 system-ui,sans-serif;font-variant-numeric:tabular-nums;}
+.phone-suffix:empty {display:none;}
+.raffle-show .show-result {color:#236659;font-size:clamp(.9rem,1.6vw,2rem);margin:0;}
+.raffle-show:is([data-phase=revealed],[data-phase=passed]) .show-result {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);}
+.confirm-winner {color:#064c40;font-weight:750;line-height:1.35;font-size:clamp(1.05rem,3.4vw,4.5rem);margin:.35em 0;}
+.controller-show {padding:1.6rem .8rem;}
+.controller-show .gala-title h1 {font-size:clamp(1.2rem,3vw,2rem);}
+.controller-show .winner-line {--unit:min(8vw,4rem,calc(62vw / (var(--columns,3) + 3.7)));}
+.controller-show .confirm-winner {font-size:clamp(1rem,2vw,1.6rem);}
+.projection-tools label,#stage-network {color:#115b4d;}
+@media(prefers-reduced-motion:reduce){.fast-strip {filter:none;}}

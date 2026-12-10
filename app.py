@@ -1102,14 +1102,21 @@ class App(BaseHTTPRequestHandler):
                    "elapsed": max(0, int(time.time()*1000) - session["stopped_ms"])}
         self.respond(200, json.dumps(payload).encode(), "application/json")
 
+    def raffle_board(self, heading):
+        return f"""<header class="gala-title"><span>2026 행복지킴이의 밤</span>
+          <h1>스무 번의 계절, <em>Good Bye 2026</em><br>그대를 위한 밤 <small>feat. 천록담</small></h1></header>
+          <p class="show-round" data-heading="{heading}"></p>
+          <div class="winner-line"><div class="name-reels" aria-hidden="true"></div><b class="phone-suffix" aria-hidden="true"></b></div>
+          <p class="show-result" aria-live="polite"></p>
+          <p class="confirm-winner">‘이름’과 ‘전화번호’를 반드시 확인해주세요</p>"""
+
     def raffle_screen(self, demo):
         mode = "demo" if demo else "live"
         heading = "테스트 룰렛" if demo else "행운권 추첨"
         body = f"""<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
         <title>{heading} · 관객 화면</title><link rel="stylesheet" href="/style.css"><script defer src="/raffle.js"></script>
         <body class="projection"><main class="raffle-show" data-mode="{mode}">
-        <header><span>2026 행복지킴이의 밤</span><h1>{heading}</h1></header>
-        <p class="show-round"></p><div class="name-reels" aria-hidden="true"></div><p class="show-result" aria-live="polite"></p>
+        {self.raffle_board(heading)}
         </main><aside class="projection-tools"><label>배경음악 선택<input id="raffle-track" type="file" accept="audio/*"></label>
         <audio id="raffle-audio" loop></audio><button id="fullscreen">전체화면 · 소리 켜기</button></aside>
         <p id="stage-network" role="status"></p></body></html>"""
@@ -1149,7 +1156,7 @@ class App(BaseHTTPRequestHandler):
         self.render(heading, f"""
           <div class="raffle-tools">{switch}<a href="/admin/raffle/screen?mode={mode}" target="_blank" rel="noopener">관객 전광판 열기 ↗</a></div>
           <section class="raffle-show controller-show" data-mode="{mode}">
-            <p class="show-round"></p><div class="name-reels" aria-hidden="true"></div><p class="show-result" aria-live="polite"></p>
+            {self.raffle_board(heading)}
           </section>
           <div id="live-raffle" data-live class="raffle-panel">
             <form action="/admin/raffle" method="post">{hidden}

@@ -1,3 +1,4 @@
+import gzip
 import hmac
 import hashlib
 import json
@@ -95,7 +96,8 @@ def apply_notice_template(account, stage, template):
 
 
 def save_notice_template(account, stage, template):
-    if stage not in (*STAGES, "receipt_solo", "receipt_paired") or account not in (("welfare", "activity") if separate_activity else ("welfare",)):
+    valid_setting = stage in STAGES or (stage in NOTICE_KEYS and not stage.endswith("_common"))
+    if not valid_setting or account not in (("welfare", "activity") if separate_activity else ("welfare",)):
         raise ValueError("계정과 알림톡 종류를 확인해 주세요.")
     if template and not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", template):
         raise ValueError("솔라피 템플릿 상세에서 복사한 템플릿 ID를 입력하세요.")
@@ -194,10 +196,6 @@ def init_database():
             drawn_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
         if "passed" not in {r["name"] for r in db.execute("PRAGMA table_info(raffle_winners)")}:
             db.execute("ALTER TABLE raffle_winners ADD COLUMN passed INTEGER NOT NULL DEFAULT 0")
-            # One-time cleanup of the rehearsal rounds preceding the organizer's reset request.
-            # If draws continued before deployment, leave that session for the organizer to reset.
-            db.execute("""DELETE FROM raffle_winners WHERE NOT EXISTS (
-                SELECT 1 FROM raffle_winners WHERE drawn_at >= '2026-12-08 12:03:00')""")
         db.execute("CREATE TABLE IF NOT EXISTS raffle_sessions(mode TEXT PRIMARY KEY, epoch INTEGER NOT NULL)")
         db.executemany("INSERT OR IGNORE INTO raffle_sessions(mode,epoch) VALUES (?, 1)", [("live",), ("demo",)])
         if "rolling" not in {r["name"] for r in db.execute("PRAGMA table_info(raffle_sessions)")}:
@@ -247,7 +245,20 @@ def init_database():
             db.execute("ALTER TABLE notices ADD COLUMN variant TEXT")
         if "expires_at" not in {r["name"] for r in db.execute("PRAGMA table_info(notices)")}:
             db.execute("ALTER TABLE notices ADD COLUMN expires_at INTEGER")
+        if "template_id" not in {r["name"] for r in db.execute("PRAGMA table_info(notices)")}:
+            db.execute("ALTER TABLE notices ADD COLUMN template_id TEXT")
         db.execute("UPDATE notices SET status='unknown' WHERE status='sending'")
+        db.execute("""CREATE TRIGGER IF NOT EXISTS cancel_changed_recipient
+            AFTER UPDATE OF phone, category, canceled_at ON applications
+            WHEN NEW.phone IS NOT OLD.phone OR NEW.category IS NOT OLD.category OR NEW.canceled_at IS NOT NULL
+            BEGIN
+                UPDATE notices SET status='failed', code='참가자 정보 변경 · 다시 확인 필요'
+                    WHERE person_id=NEW.id AND status='queued';
+                UPDATE applications SET
+                    status=CASE WHEN status!='queued' THEN status WHEN ticket_attempt_at IS NULL THEN 'new' ELSE 'unknown' END,
+                    arrival_status=CASE WHEN arrival_status='queued' THEN 'new' ELSE arrival_status END
+                    WHERE id=NEW.id AND (status='queued' OR arrival_status='queued');
+            END""")
         db.execute("""CREATE TRIGGER IF NOT EXISTS remove_companion AFTER DELETE ON applications BEGIN
             UPDATE applications SET companion_id=NULL WHERE companion_id=OLD.id;
             DELETE FROM notices WHERE person_id=OLD.id;
@@ -425,10 +436,12 @@ def mark_ticket_failed(application_id):
     return status if changed else None
 
 
-def queue_single_ticket(application_id):
+def queue_single_ticket(application_id, expected=None):
     with database() as db:
         row = db.execute("SELECT * FROM applications WHERE id = ?", (application_id,)).fetchone()
     if row is None or not ticket_can_send(row, time.time()):
+        return 0
+    if expected is not None and expected != bulk_snapshot([row]):
         return 0
     if row["status"] in ("pending", "unknown") and row["reference"]:
         try:
@@ -449,16 +462,16 @@ def queue_single_ticket(application_id):
     with database() as db:
         count = db.execute("""
             UPDATE applications SET status = 'queued'
-            WHERE id = ? AND canceled_at IS NULL AND phone != '' AND category IS ?
+            WHERE id = ? AND canceled_at IS NULL AND phone = ? AND category IS ?
               AND status = ? AND reference IS ? AND ticket_attempt_at IS ?
-        """, (row["id"], row["category"], row["status"], row["reference"], row["ticket_attempt_at"])).rowcount
+        """, (row["id"], row["phone"], row["category"], row["status"], row["reference"], row["ticket_attempt_at"])).rowcount
     if count:
         send_ready.set()
     return count
 
 
 def bulk_snapshot(rows):
-    recipients = sorted((row["id"], account_for(row["category"])) for row in rows)
+    recipients = sorted((row["id"], row["phone"], account_for(row["category"])) for row in rows)
     return signature("bulk:" + repr(recipients))
 
 
@@ -473,7 +486,7 @@ def queue_tickets(application_id=None, through_id=None, expected=None):
         if expected is not None:
             db.execute("BEGIN IMMEDIATE")
             ready = db.execute(f"""
-                SELECT id, category FROM applications WHERE status = 'new' AND canceled_at IS NULL AND phone != ''
+                SELECT id, category, phone FROM applications WHERE status = 'new' AND canceled_at IS NULL AND phone != ''
                 AND COALESCE(category, '') IN ({placeholders})
             """, categories).fetchall()
             if not hmac.compare_digest(expected.encode(), bulk_snapshot(ready).encode()):
@@ -568,12 +581,19 @@ def notice_problem(row, stage, variant=None):
     return ""
 
 
+def notice_template_id(row, stage):
+    service = provider_for(row["category"], selected_notice_variant(row, stage))
+    return str(getattr(service, "template", ""))
+
+
 def notice_snapshot(stage, rows):
-    return signature(repr((stage, [(r["id"], r["companion_id"], account_for(r["category"]), selected_notice_variant(r, stage)) for r in rows])))
+    return signature(repr((stage, [
+        (r["id"], r["phone"], r["companion_id"], account_for(r["category"]),
+         selected_notice_variant(r, stage), notice_template_id(r, stage)) for r in rows])))
 
 
 def queue_notices(stage, expected, person_id):
-    with database() as db:
+    with template_lock, database() as db:
         db.execute("BEGIN IMMEDIATE")
         rows = [r for r in notice_rows(db, stage) if not notice_problem(r, stage)
                 and ((not person_id and not r["delivery"]) or
@@ -586,11 +606,11 @@ def queue_notices(stage, expected, person_id):
 
 
 def enqueue_notices(db, stage, rows, expires_at=None):
-    db.executemany("""INSERT INTO notices(person_id,stage,companion_id,account,status,expires_at,variant)
-            VALUES(?,?,?,?,'queued',?,?) ON CONFLICT(person_id,stage) DO UPDATE SET
-            status='queued', expires_at=excluded.expires_at, variant=excluded.variant, companion_id=excluded.companion_id, account=excluded.account, reference=NULL, code=NULL
+    db.executemany("""INSERT INTO notices(person_id,stage,companion_id,account,status,expires_at,variant,template_id)
+            VALUES(?,?,?,?,'queued',?,?,?) ON CONFLICT(person_id,stage) DO UPDATE SET
+            status='queued', expires_at=excluded.expires_at, variant=excluded.variant, template_id=excluded.template_id, companion_id=excluded.companion_id, account=excluded.account, reference=NULL, code=NULL
             WHERE notices.status='failed'""",
-            [(r["id"], stage, r["companion_id"] or 0, account_for(r["category"]), expires_at, selected_notice_variant(r, stage)) for r in rows])
+            [(r["id"], stage, r["companion_id"] or 0, account_for(r["category"]), expires_at, selected_notice_variant(r, stage), notice_template_id(r, stage)) for r in rows])
 
 
 REMINDER_DAY = CHECK_IN_OPENS_AT.replace(hour=0) - timedelta(days=1)
@@ -623,7 +643,7 @@ def change_reminder_schedule(clock, version, cancel=False):
 
 
 def process_due_reminder():
-    with database() as db:
+    with template_lock, database() as db:
         now = time.time()
         due_query = "SELECT scope FROM reminder_schedule WHERE id=1 AND state='waiting' AND due<=?"
         if not db.execute(due_query, (now,)).fetchone():
@@ -658,6 +678,8 @@ def issue_notice():
             problem = "전날 안내 예약 기한 종료"
         changed_type = not variant.endswith("_common") and job["current_guest"] != job["companion_id"]
         service = providers.get(job["account"], {}).get(variant)
+        if service and job["template_id"] and job["template_id"] != str(getattr(service, "template", "")):
+            problem = "템플릿 변경 · 다시 확인 필요"
         if not service and not problem:
             problem = "템플릿 설정 필요"
         if problem or changed_type or account_for(job["category"]) != job["account"]:
@@ -749,7 +771,7 @@ def check_in_open():
     return datetime.now(KST) >= CHECK_IN_OPENS_AT
 
 
-def record_on_site(action, application_id, *, companion_ticket=None):
+def record_on_site(action, application_id, *, companion_ticket=None, expected=None):
     with database() as db:
         if companion_ticket or action in ("arrive", "send-arrival"):
             db.execute("BEGIN IMMEDIATE")
@@ -760,8 +782,10 @@ def record_on_site(action, application_id, *, companion_ticket=None):
             if not linked:
                 return False
         if action in ("arrive", "send-arrival"):
-            person = db.execute("SELECT category, phone FROM applications WHERE id = ?", (application_id,)).fetchone()
+            person = db.execute("SELECT id, category, phone FROM applications WHERE id = ?", (application_id,)).fetchone()
             if person is None:
+                return False
+            if expected is not None and expected != bulk_snapshot([person]):
                 return False
             can_send_arrival = bool(person["phone"]) and provider_for(person["category"], arrival=True) is not None
         if action == "arrive":
@@ -823,6 +847,10 @@ def poll_results(stop):
         except sqlite3.Error:
             logging.exception("Could not refresh delivery statuses")
         stop.wait(15)
+
+
+def participant_version(row):
+    return signature(repr(tuple(row[key] for key in ("id", "phone", "category", "meal_eligible", "companion_id"))))
 
 
 def signature(value):
@@ -928,9 +956,15 @@ class App(BaseHTTPRequestHandler):
     def respond(self, status, body=b"", content_type="text/plain; charset=utf-8", headers=None):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
+        if len(body) >= 4096 and content_type.startswith(("text/", "application/json")):
+            self.send_header("Vary", "Accept-Encoding")
+            if "gzip" in [v.strip() for v in self.headers.get("Accept-Encoding", "").split(",")]:
+                body = gzip.compress(body, compresslevel=1)
+                self.send_header("Content-Encoding", "gzip")
         if status != 304:
             self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        asset = content_type.startswith("image/")
+        self.send_header("Cache-Control", "public, max-age=300" if asset else "no-store")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'self'; media-src blob:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
@@ -977,15 +1011,20 @@ class App(BaseHTTPRequestHandler):
     def admin_redirect(self, **query):
         self.respond(303, headers={"Location": "/admin?" + urlencode(query)})
 
-    def action_form(self, route, person_id, label, new_tab=False):
+    def action_form(self, route, person_id, label, new_tab=False, snapshot=""):
         target = ' target="_blank"' if new_tab else ""
         button_style = "button-quiet"
         if route.startswith("cancel-") or route == "withdraw":
             button_style = "button-cancel"
         elif route != "ticket-link":
             button_style = "button-action"
+        search = parse_qs(urlsplit(self.path).query).get("q", [""])[0][:80]
+        extra = f'<input type="hidden" name="q" value="{escape(search)}">' if search else ""
+        if snapshot:
+            extra += f'<input type="hidden" name="snapshot" value="{snapshot}">'
         return f"""<form action="/admin/{route}" method="post"{target}>
             <input type="hidden" name="csrf" value="{csrf}">
+            {extra}
             <input type="hidden" name="id" value="{person_id}"><button class="{button_style}">{label}</button></form>"""
 
     def matching_participants(self, rows, search):
@@ -1034,8 +1073,7 @@ class App(BaseHTTPRequestHandler):
         with database() as db:
             saved = {(r["account"], r["stage"]): r["template"] for r in db.execute("SELECT * FROM notice_templates")}
         modes = [(stage, "공통")]
-        if stage == "receipt":
-            modes.extend([("receipt_solo", "단독"), ("receipt_paired", "동반")])
+        modes.extend([(stage + "_solo", "단독"), (stage + "_paired", "동반")])
         for account in (("welfare", "activity") if separate_activity else ("welfare",)):
             for setting, label in modes:
                 key = stage + "_common" if setting == stage else setting
@@ -1055,18 +1093,21 @@ class App(BaseHTTPRequestHandler):
             if not problem and row["delivery"] in (None, "failed"):
                 action = send_form([row], "다시 발송" if row["delivery"] else "한 명 발송", row["id"])
             companion = row["guest"] or ("단독" if row["companion_id"] == 0 else "동반" if row["companion_id"] == UNLINKED_COMPANION else "미지정")
-            edit = ""
-            if stage == "receipt":
-                edit = f'<a href="/admin/participants/edit?id={row["id"]}&amp;from=receipt">참석 형태 변경</a>'
+            edit = f'<a href="/admin/participants/edit?id={row["id"]}&amp;from={stage}">참석 형태 변경</a>'
+            if action:
                 variant = selected_notice_variant(row, stage)
-                if provider_for(row["category"], variant) and not problem and row["delivery"] in (None, "failed"):
-                    template_label = {"receipt_solo": "단독", "receipt_paired": "동반", "receipt_common": "공통"}[variant]
-                    action = f"<small>발송할 템플릿 · {template_label}</small>" + action
+                template_label = {"solo": "단독", "paired": "동반", "common": "공통"}[variant.split("_")[1]]
+                action = f"<small>발송할 템플릿 · {template_label}</small>" + action
             records.append(f"""<tr><td data-label="{person_heading}">{escape(row['name'])}</td>
                 <td data-label="전화번호">{escape(row['phone'])}</td><td data-label="참석 형태">{escape(companion)} {edit}</td>
                 <td data-label="발송 상태">{state}<small>{escape(problem or row['notice_code'] or '')}</small>{action}</td></tr>""")
         bulk = send_form(ready, f"미발송 {len(ready)}명에게 {STAGES[stage]} 발송") if ready else "현재 발송할 미발송 대상이 없습니다."
-        summary = f"발송 가능 {len(ready)}명"
+        failed = sum(r["delivery"] == "failed" for r in rows)
+        confirmed = sum(r["delivery"] == "confirmed" for r in rows)
+        excluded = sum(not r["delivery"] and bool(notice_problem(r, stage)) for r in rows)
+        pending = len(rows) - len(ready) - confirmed - failed - excluded
+        summary = (f"발송 가능 {len(ready)}명 · 진행 및 확인 대기 {pending}명 · 수신 완료 {confirmed}명"
+                   f" · 실패 {failed}명 · 발송 제외 {excluded}명")
         feedback = f'<p role="status">{escape(notice)}</p>' if notice else ""
         self.render(STAGES[stage] + " 알림톡", f"""
             {NOTICE_NAV}{feedback}
@@ -1140,7 +1181,9 @@ class App(BaseHTTPRequestHandler):
             if demo:
                 identity = DEMO_PLAYERS[w["person_id"]]
             else:
-                identity = f"{w['name']}({w['phone'][-4:]})" if w["name"] else "삭제된 참가자"
+                identity = w["name"] or "삭제된 참가자"
+                if w["phone"]:
+                    identity += f"({w['phone'][-4:]})"
             label = "부재 패스" if w["passed"] else "당첨"
             pass_button = "" if w["passed"] else f"""<form action="/admin/raffle" method="post">{hidden}
                 <input type="hidden" name="round" value="{w['round']}"><button class="button-quiet" name="operation" value="pass">부재 패스</button></form>"""
@@ -1190,7 +1233,7 @@ class App(BaseHTTPRequestHandler):
                 button = "확인 링크 발송" if row["status"] == "confirmed" else "참가권 발송"
                 if row["status"] in ("pending", "unknown") and row["reference"]:
                     button = "결과 확인 후 실패 시 재발송"
-                ticket_actions += self.action_form("send", person_id, button)
+                ticket_actions += self.action_form("send", person_id, button, snapshot=bulk_snapshot([row]))
             arrival_message = "—"
             if row["arrived_at"] or row["arrival_status"] != "new":
                 delivery = row["arrival_status"]
@@ -1200,7 +1243,7 @@ class App(BaseHTTPRequestHandler):
                 if row["arrival_code"]:
                     arrival_message += f'<small>{escape(row["arrival_code"])}</small>'
                 if row["phone"] and not row["canceled_at"] and row["arrived_at"] and provider_for(row["category"], arrival=True) and delivery in ("new", "failed"):
-                    arrival_message += self.action_form("send-arrival", person_id, "도착 알림톡 발송")
+                    arrival_message += self.action_form("send-arrival", person_id, "도착 알림톡 발송", snapshot=bulk_snapshot([row]))
             if not row["phone"]:
                 ticket_status = arrival_message = "전화번호 없음 · 발송 제외"
                 ticket_actions = ""
@@ -1332,7 +1375,8 @@ class App(BaseHTTPRequestHandler):
         active_rows = [row for row in rows if row["canceled_at"] is None]
         waiting = sum(row["arrived_at"] is None for row in active_rows)
         arrived = sum(bool(row["arrived_at"]) for row in active_rows)
-        meals = sum(bool(row["meal_at"]) for row in active_rows)
+        meals = sum(bool(row["meal_at"]) for row in rows)
+        remaining_meals = sum(row["meal_eligible"] and not row["meal_at"] for row in active_rows)
         canceled = len(rows) - len(active_rows)
         feedback = f'<p class="notice feedback" role="{"alert" if status >= 400 else "status"}">{escape(notice)}</p>' if notice else ""
         empty = "조회 조건에 맞는 참가자가 없습니다." if search or attendance else "위에서 엑셀 명단을 올리거나 한 명을 직접 등록하세요."
@@ -1344,7 +1388,7 @@ class App(BaseHTTPRequestHandler):
           <div><dt>전체 등록 · 취소 {canceled}명 포함</dt><dd>{len(rows)}<span>명</span></dd></div>
           <div><dt>미참석 (확인 전)</dt><dd>{waiting}<span>명</span></dd></div>
           <div><dt>참석 확인 완료</dt><dd>{arrived}<span>명</span></dd></div>
-          <div><dt>도시락 수령</dt><dd>{meals}<span>명</span></dd></div>
+          <div><dt>도시락 수령</dt><dd>{meals}<span>명 · 미수령 {remaining_meals}명</span></dd></div>
         </dl>
         {feedback}
         <section class="forms" aria-label="참가자 등록">
@@ -1467,7 +1511,7 @@ class App(BaseHTTPRequestHandler):
         else:
             self.show_test_alimtalk()
 
-    def participant_edit(self, person_id, form=None, from_receipt=False):
+    def participant_edit(self, person_id, form=None, from_receipt=False, from_reminder=False):
         if not re.fullmatch(r"[0-9]{1,18}", person_id):
             self.respond(400)
             return
@@ -1479,6 +1523,7 @@ class App(BaseHTTPRequestHandler):
             self.render("참가자를 찾을 수 없습니다", '<p><a href="/admin">참가자 명단</a></p>', 404, layout="dashboard")
             return
         error = ""
+        return_stage = "receipt" if from_receipt else "reminder" if from_reminder else ""
         phone = person["phone"]
         selected = "" if person["companion_id"] is None else str(person["companion_id"])
         category = person["category"] or ""
@@ -1499,9 +1544,11 @@ class App(BaseHTTPRequestHandler):
                     valid = selected in ("", "0", str(UNLINKED_COMPANION)) or (re.fullmatch(r"[1-9][0-9]{0,17}", selected) and
                         db.execute("""SELECT 1 FROM applications WHERE id=? AND id!=? AND category='복지관 이용인'
                                    AND canceled_at IS NULL""", (selected, person_id)).fetchone())
-                    current = db.execute("SELECT phone FROM applications WHERE id=?", (person_id,)).fetchone()
-                    if not current or current["phone"] != form.get("original_phone", [person["phone"]])[0]:
-                        error = "명단이 변경되었습니다. 참가자 정보를 다시 열어 주세요."
+                    current = db.execute("SELECT * FROM applications WHERE id=?", (person_id,)).fetchone()
+                    if not current or participant_version(current) != form.get("version", [participant_version(person)])[0]:
+                        self.render("명단이 변경되었습니다", f'<a href="/admin/participants/edit?id={person_id}">최신 정보 다시 열기</a>',
+                                    409, layout="dashboard")
+                        return
                     elif not valid:
                         error = "선택한 이용인의 등록 상태를 확인해 주세요."
                     elif db.execute("SELECT 1 FROM applications WHERE name=? AND phone=? AND id!=?",
@@ -1510,14 +1557,9 @@ class App(BaseHTTPRequestHandler):
                     else:
                         db.execute("""UPDATE applications SET phone=?, category=?, meal_eligible=?, companion_id=?
                             WHERE id=?""", (normalized_phone, *options, int(selected) if selected else None, person_id))
-                        if not normalized_phone and current["phone"]:
-                            db.execute("""UPDATE applications SET status=CASE WHEN ticket_attempt_at IS NULL
-                                THEN 'new' ELSE 'unknown' END WHERE id=? AND status='queued'""", (person_id,))
-                            db.execute("""UPDATE applications SET arrival_status='new' WHERE id=?
-                                AND arrival_status='queued'""", (person_id,))
                 if not error:
-                    if from_receipt:
-                        self.messages_redirect(stage="receipt")
+                    if return_stage:
+                        self.messages_redirect(stage=return_stage)
                     else:
                         self.admin_redirect(event="participant-updated")
                     return
@@ -1533,8 +1575,8 @@ class App(BaseHTTPRequestHandler):
             <form class="participant-edit" action="/admin/participants/edit" method="post">
               <input type="hidden" name="csrf" value="{csrf}">
               <input type="hidden" name="id" value="{person['id']}">
-              <input type="hidden" name="from" value="{'receipt' if from_receipt else 'roster'}">
-              <input type="hidden" name="original_phone" value="{escape(person['phone'])}">
+              <input type="hidden" name="from" value="{return_stage or 'roster'}">
+              <input type="hidden" name="version" value="{participant_version(person)}">
               <h2>{escape(person['name'])}</h2>
               <label>휴대전화 번호 (선택)<input name="phone" type="tel" maxlength="20" value="{escape(phone)}"
                 placeholder="010-1234-5678"></label><small>번호를 비워 두면 알림톡 발송 대상에서 제외됩니다.</small>
@@ -1701,9 +1743,11 @@ class App(BaseHTTPRequestHandler):
             else:
                 self.messages_redirect(event="ticket-state-changed")
         else:
-            changed = record_on_site(action, int(person_id))
-            if action in ("arrive", "meal"):
-                query = urlencode({"event": action if changed else "state-changed", "open": person_id})
+            expected = form.get("snapshot", [""])[0] if action == "send-arrival" else None
+            changed = record_on_site(action, int(person_id), expected=expected)
+            if action in ("arrive", "meal", "cancel-arrival", "cancel-meal", "withdraw", "restore-participation"):
+                query = urlencode({"event": action if changed else "state-changed", "open": person_id,
+                                   "q": form.get("q", [""])[0][:80]})
                 self.respond(303, headers={"Location": f"/admin?{query}#person-{person_id}"})
                 return
             redirect = self.messages_redirect if action == "send-arrival" else self.admin_redirect
@@ -1794,7 +1838,8 @@ class App(BaseHTTPRequestHandler):
         elif path == "/admin/participants/edit":
             if self.authenticated():
                 person_id = parse_qs(parsed.query).get("id", [""])[0]
-                self.participant_edit(person_id, from_receipt=parse_qs(parsed.query).get("from") == ["receipt"])
+                origin = parse_qs(parsed.query).get("from")
+                self.participant_edit(person_id, from_receipt=origin == ["receipt"], from_reminder=origin == ["reminder"])
         elif path == "/admin/participants/delete":
             if self.authenticated():
                 self.delete_participant(parse_qs(parsed.query).get("id", [""])[0])
@@ -1928,7 +1973,7 @@ class App(BaseHTTPRequestHandler):
         elif action == "participants/delete":
             self.delete_participant(form.get("id", [""])[0], form)
         elif action == "participants/edit":
-            self.participant_edit(form.get("id", [""])[0], form, form.get("from") == ["receipt"])
+            self.participant_edit(form.get("id", [""])[0], form, form.get("from") == ["receipt"], form.get("from") == ["reminder"])
         elif action in on_site:
             self.on_site_action(action, form)
         elif action == "reset-ticket-history":
@@ -1984,7 +2029,7 @@ class App(BaseHTTPRequestHandler):
                 return
             try:
                 setting = form.get("setting", [stage])[0]
-                if setting != stage and not (stage == "receipt" and setting in ("receipt_solo", "receipt_paired")):
+                if setting not in (stage, stage + "_solo", stage + "_paired"):
                     raise ValueError("템플릿 종류를 확인해 주세요.")
                 save_notice_template(form.get("account", [""])[0], setting, form.get("template", [""])[0].strip())
             except ValueError as error:
@@ -2034,7 +2079,7 @@ class App(BaseHTTPRequestHandler):
             if not re.fullmatch(r"[0-9]{1,18}", application_id):
                 self.respond(400)
                 return
-            if queue_tickets(int(application_id)):
+            if queue_single_ticket(int(application_id), form.get("snapshot", [""])[0]):
                 self.messages_redirect(queued=1)
             else:
                 self.messages_redirect(event="ticket-not-queued")

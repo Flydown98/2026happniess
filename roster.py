@@ -52,7 +52,7 @@ def read_roster(data):
         with ZipFile(io.BytesIO(data)) as archive:
             entries = archive.infolist()
             if len(entries) > 256 or sum(entry.file_size for entry in entries) > 12 * 1024 * 1024:
-                raise ValueError("엑셀 파일이 너무 큽니다. 양식의 두 열만 남겨 다시 저장해 주세요.")
+                raise ValueError("엑셀 파일이 너무 큽니다. 양식에 있는 열만 남겨 다시 저장해 주세요.")
         workbook = load_workbook(io.BytesIO(data), read_only=True, keep_links=False)
         try:
             sheet = workbook.active
@@ -188,6 +188,9 @@ def roster_report(rows, now):
     summary.append(("전체 등록 인원 (참여 취소 포함)", len(rows)))
     for label, count in counts.items():
         summary.append((label, count))
+    summary.append(("도시락 수령 (취소 후에도 수령 기록 포함)", sum(bool(row["meal_at"]) for row in rows)))
+    summary.append(("도시락 미수령 (참여 취소 제외)", sum(
+        bool(row["meal_eligible"] and not row["meal_at"] and not row["canceled_at"]) for row in rows)))
     sheet.auto_filter.ref = sheet.dimensions
     for page, widths in ((summary, (36, 25)), (sheet, (22, 19, 20, 24, 15, 24, 16, 16, 24, 24, 23, 16, 22, 22))):
         page.freeze_panes = "A2"

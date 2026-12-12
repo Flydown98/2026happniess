@@ -70,3 +70,46 @@ class EventOperations(unittest.TestCase):
         report = workbook["전체 명단"]
         self.assertEqual((report["E2"].value, report["H2"].value), ("참석", "수령"))
         self.assertEqual((report["E3"].value, report["G3"].value), ("참여 취소", "미대상"))
+
+    def test_changed_phone_invalidates_confirmation_and_queue(self):
+        self.service.template = "original"
+        app.providers["welfare"]["receipt_common"] = self.service
+        rows = self.rows()
+        snapshot = app.bulk_snapshot(rows)
+        single = app.bulk_snapshot(rows[:1])
+        receipt = app.notice_snapshot("receipt", rows[:1])
+        self.assertEqual(app.queue_notices("receipt", receipt, "1"), 1)
+        self.assertEqual(app.queue_single_ticket(1, single), 1)
+        app.record_on_site("arrive", 1)
+        with app.database() as db:
+            db.execute("UPDATE applications SET phone='01000000003' WHERE id=1")
+        self.assertIsNone(app.queue_tickets(through_id=2, expected=snapshot))
+        self.assertEqual(app.queue_single_ticket(1, single), 0)
+        self.assertIsNone(app.queue_notices("receipt", receipt, "1"))
+        self.assertFalse(app.issue_next_ticket())
+        self.assertFalse(app.issue_next_ticket(arrival=True))
+        self.assertFalse(app.issue_notice())
+        self.service.send.assert_not_called()
+        self.service.send_alimtalk.assert_not_called()
+
+    def test_template_changed_after_confirmation(self):
+        self.service.template = "initial"
+        app.providers["welfare"]["reminder_common"] = self.service
+        signature = app.notice_snapshot("reminder", self.rows())
+        self.assertEqual(app.queue_notices("reminder", signature, ""), 2)
+        self.service.template = "replacement"
+        self.assertTrue(app.issue_notice())
+        self.service.send_alimtalk.assert_not_called()
+        with app.database() as db:
+            self.assertEqual(db.execute("SELECT status FROM notices WHERE person_id=1").fetchone()[0], "failed")
+
+    def test_two_editors_cannot_overwrite_meal_setting(self):
+        version = app.participant_version(self.rows()[0])
+        with app.database() as db:
+            db.execute("UPDATE applications SET meal_eligible=0 WHERE id=1")
+        handler = Mock()
+        app.App.participant_edit(handler, "1", {"version": [version], "category": ["기타"],
+                                                "meal_eligible": ["대상"], "phone": ["01000000003"]})
+        self.assertEqual(handler.render.call_args.args[2], 409)
+        self.assertEqual(self.rows()[0]["meal_eligible"], 0)
+        self.assertEqual(self.rows()[0]["phone"], "01000000001")

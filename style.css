@@ -602,3 +602,30 @@ select {
     32% { transform:scale(1.015); }
   }
 }
+
+#voice-settings { padding: 1rem; background: white; border: 1px solid var(--line); border-radius: 1rem; margin-bottom: 1rem; }
+#voice-settings summary { cursor: pointer; color: var(--purple-dark); font-weight: 750; }
+.voice-options { display: grid; grid-template-columns: minmax(0,2fr) repeat(2,minmax(0,1fr)); gap: .85rem; margin-top: 1rem; }
+.voice-options label { min-width: 0; }
+.voice-text { grid-column: 1 / -1; }
+#voice-settings p { color: var(--muted); margin: .65rem 0 1rem; font-size: .9rem; }
+@media(max-width:660px) {
+  .voice-options { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .voice-options label:first-child { grid-column: 1 / -1; }
+}
+#raffle-console #stage-network { position: static; color: #983d31; }
+#raffle-console:fullscreen { background: white; overflow: auto; }
+#raffle-console:fullscreen .controller-show {
+  min-height: calc(100svh - 5rem); margin: 0; padding: 2vh 2vw; border-radius: 0;
+}
+#raffle-console:fullscreen .winner-line { --unit: min(14vw,calc(21vh / var(--rows,1)),calc(84vw / (var(--columns,3) + 3.7))); }
+#raffle-console:fullscreen .gala-title h1 { font-size: clamp(1.65rem,4.4vw,5.8rem); }
+#raffle-console:fullscreen .confirm-winner { font-size: clamp(1rem,3vw,4.5rem); }
+#raffle-console:fullscreen .raffle-panel { border: none; padding: .4rem; }
+#raffle-console:fullscreen .raffle-panel > :not(form:first-child) { display: none; }
+#raffle-console:fullscreen .raffle-panel form { margin: 0; justify-content: center; }
+#raffle-console:not(:fullscreen) #leave-console { display: none; }
+#raffle-console:fullscreen #leave-console { position: absolute; top: .6rem; right: .6rem; z-index: 2; font-size: .8rem; }
+@media(max-width:640px) {
+  #raffle-console:fullscreen .controller-show { padding-top: 4rem; }
+}

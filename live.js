@@ -132,15 +132,59 @@ if (monitor) {
     function describe() {
         const status = enabled ? "새 접수마다 띵동 소리가 납니다." : "소리가 꺼져 있습니다.";
         const mode = !voice ? "기기에 설치된 한국어 음성을 찾지 못해 효과음만 지원합니다." :
-            speech.checked ? "참가자 이름이 스피커로 안내됩니다." : "이름 안내를 선택하면 소리로도 이름을 확인할 수 있습니다.";
+            speech.checked ? "접수 안내 문구가 스피커로 재생됩니다." : "이름 안내를 선택하면 소리로도 이름을 확인할 수 있습니다.";
         message.textContent = status + " " + mode + " 이 창을 화면에 띄워 두세요.";
     }
+    const choice = document.getElementById("voice-choice");
+    const rate = document.getElementById("voice-rate");
+    const pitch = document.getElementById("voice-pitch");
+    const phrase = document.getElementById("voice-text");
+    const testVoice = document.getElementById("voice-test");
+    const preferenceKey = "checkin-voice-v1";
+    let preferred = "";
+    try {
+        const saved = JSON.parse(localStorage.getItem(preferenceKey)) || {};
+        preferred = saved.voice || "";
+        phrase.value = saved.text || phrase.defaultValue;
+        rate.value = saved.rate || "1";
+        pitch.value = saved.pitch || "1";
+    } catch {
+        rate.value = pitch.value = "1";
+    }
+    function saveVoice() {
+        try {
+            localStorage.setItem(preferenceKey, JSON.stringify({
+                voice: preferred, text: phrase.value.trim(), rate: rate.value, pitch: pitch.value
+            }));
+        } catch {
+            message.textContent = "브라우저 저장 공간을 사용할 수 없어 이번 창에서만 설정이 적용됩니다.";
+        }
+    }
     function loadVoices() {
-        voice = synth?.getVoices().find(v => v.localService && /^ko($|[-_])/i.test(v.lang));
-        speech.disabled = !voice;
+        const local = (synth?.getVoices() || []).filter(v => v.localService && /^ko($|[-_])/i.test(v.lang));
+        const key = v => v.voiceURI || v.name || v.lang;
+        voice = local.find(v => key(v) === preferred) || local.find(v => v.default) || local[0];
+        choice.replaceChildren(...local.map(v => new Option(v.name || v.lang, key(v))));
+        if (voice) choice.value = key(voice);
+        else choice.add(new Option("설치된 한국어 음성 없음", ""));
+        speech.disabled = choice.disabled = testVoice.disabled = !voice;
         if (!voice) speech.checked = false;
         describe();
     }
+    choice.addEventListener("change", () => {
+        preferred = choice.value;
+        loadVoices();
+        saveVoice();
+    });
+    for (const field of [rate, pitch, phrase]) field.addEventListener("input", saveVoice);
+    document.getElementById("voice-reset").addEventListener("click", () => {
+        preferred = "";
+        rate.value = pitch.value = "1";
+        phrase.value = phrase.defaultValue;
+        loadVoices();
+        saveVoice();
+    });
+    testVoice.addEventListener("click", () => activate(true, true));
     synth?.addEventListener("voiceschanged", loadVoices);
     loadVoices();
     speech.addEventListener("change", () => {
@@ -165,13 +209,16 @@ if (monitor) {
     }
     function say(name) {
         return new Promise(resolve => {
-            const line = new SpeechSynthesisUtterance(name + " 님, 접수가 완료되었습니다.");
+            const text = (phrase.value.trim() || phrase.defaultValue).replaceAll("{이름}", () => name);
+            const line = new SpeechSynthesisUtterance(text);
+            line.rate = Number(rate.value);
+            line.pitch = Number(pitch.value);
             line.lang = "ko-KR";
             line.voice = voice;
-            const timeout = setTimeout(() => { synth.cancel(); resolve(); }, 9000);
+            const timeout = setTimeout(() => { synth.cancel(); resolve(); }, 25000);
             line.onend = line.onerror = event => {
                 clearTimeout(timeout);
-                if (event.type === "error" && speech.checked && enabled) {
+                if (event.type === "error" && event.error !== "canceled" && event.error !== "interrupted") {
                     message.textContent = "음성 재생 실패 · 미리 듣기로 기기 음성을 확인해 주세요.";
                 }
                 resolve();
@@ -189,13 +236,13 @@ if (monitor) {
                 if (audio.state !== "running") await audio.resume();
                 dingDong();
                 await new Promise(done => setTimeout(done, 560));
-                if (voice && speech.checked && (enabled || item.preview)) await say(item.name);
+                if (voice && (item.voiceTest || (speech.checked && (enabled || item.preview)))) await say(item.name);
             }
         } catch {
             message.textContent = "소리가 재생되지 않습니다. 기기에서 미리 듣기를 눌러 확인하세요.";
         } finally { busy = false; }
     }
-    async function activate(test) {
+    async function activate(test, voiceTest = false) {
         try {
             const Audio = window.AudioContext || window.webkitAudioContext;
             audio ||= new Audio();
@@ -206,7 +253,7 @@ if (monitor) {
                 toggle.setAttribute("aria-pressed", "true");
             }
             describe();
-            if (test) queue.push({name: "홍길동", preview: true});
+            if (test) queue.push({name: "홍길동", preview: true, voiceTest});
             else dingDong();
             playQueue();
         } catch {

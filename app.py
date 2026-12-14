@@ -1476,6 +1476,25 @@ class App(BaseHTTPRequestHandler):
                 <button class="button-quiet" id="checkin-fullscreen">전체화면</button>
               </div>
               <p id="sound-note" role="status">소리 켜기를 누르면 새 접수마다 띵동 소리가 납니다. 이 창을 화면에 띄워 두세요.</p>
+              <details id="voice-settings">
+                <summary>음성 설정 · 목소리와 안내 문구</summary>
+                <div class="voice-options">
+                  <label>한국어 목소리<select id="voice-choice"></select></label>
+                  <label>읽는 속도<select id="voice-rate">
+                    <option value="0.8">느리게</option><option value="1">보통</option>
+                    <option value="1.2">빠르게</option><option value="1.4">더 빠르게</option>
+                  </select></label>
+                  <label>높낮이<select id="voice-pitch">
+                    <option value="0.8">낮게</option><option value="1">보통</option><option value="1.2">높게</option>
+                  </select></label>
+                  <label class="voice-text">안내 문구<input id="voice-text" maxlength="80" value="{{이름}} 님, 접수가 완료되었습니다."></label>
+                </div>
+                <p>이름을 읽을 자리에 <b>{{이름}}</b>을 넣으세요. 빼면 문구만 읽습니다. 설정은 이 브라우저에 저장됩니다.</p>
+                <div class="monitor-controls">
+                  <button id="voice-test">음성 미리 듣기</button>
+                  <button id="voice-reset" class="button-quiet">기본값으로 복원</button>
+                </div>
+              </details>
               <p id="monitor-network" role="alert"></p>
               <div id="checkin-feed" data-live>
                 <div class="monitor-summary"><strong>접수 완료 {arrived}명</strong>
@@ -1573,7 +1592,15 @@ class App(BaseHTTPRequestHandler):
             reset = ""
         self.render(heading, f"""
           <div class="raffle-tools">{switch}<a href="/admin/raffle/screen?mode={mode}" target="_blank" rel="noopener">관객 전광판 열기 ↗</a></div>
-          <p>전광판에서 ‘전체화면 · 소리 켜기’를 누른 뒤 추첨을 시작하세요. 드럼롤에 맞춰 자동으로 멈춥니다.</p>
+          <p>{"가상 참가자 5명으로 연습합니다. 실제 추첨 기록에는 영향이 없습니다." if demo else "현장 참여 확인이 완료된 사람을 대상으로 추첨합니다."}</p>
+          <div class="raffle-tools">
+            <label class="check"><input type="checkbox" id="local-score"{" checked" if demo else ""}>이 화면에서 효과음 재생</label>
+            <button class="button-quiet" id="local-fullscreen">전체화면으로 추첨</button>
+            <small>전광판을 함께 쓰면 이 화면의 소리를 끄고 전광판에서 ‘전체화면 · 소리 켜기’를 누르세요.</small>
+          </div>
+          <div id="raffle-console">
+          <button id="leave-console" class="button-quiet">전체화면 종료</button>
+          <p id="stage-network" role="status"></p>
           <section class="raffle-show controller-show" data-mode="{mode}">
             {self.raffle_board(heading)}
           </section>
@@ -1586,7 +1613,7 @@ class App(BaseHTTPRequestHandler):
             </form>
             <p role="status">{message}</p><h2>당첨 결과</h2>
             {('<ul>' + ''.join(items) + '</ul>') if items else '<p>아직 당첨자가 없습니다.</p>'}{reset}
-          </div>""", layout="dashboard")
+          </div></div>""", layout="dashboard")
 
     def show_messages(self, notice="", status=200, search=""):
         with database() as db:

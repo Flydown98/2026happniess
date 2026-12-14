@@ -10,6 +10,7 @@ let lastKey = "";
 let generation = 0;
 const music = document.getElementById("raffle-audio");
 const fullscreen = document.getElementById("fullscreen");
+const localScore = document.getElementById("local-score");
 const notice = document.getElementById("stage-network");
 const beats = [3850, 4500, 5150];
 const drumHits = [];
@@ -17,6 +18,7 @@ for (let at = .05; at < 3.69; at += .115 - .019 * at) drumHits.push(at * 1000);
 let sound, clip, source, audioStart, timeline, audioError = "";
 
 function playScore() {
+    if (localScore && !localScore.checked) return;
     if (!timeline || !clip || sound.state !== "running" || source) return;
     const elapsed = (performance.now() - timeline.origin) / 1000;
     if (elapsed >= clip.duration) return;
@@ -25,8 +27,10 @@ function playScore() {
     source.connect(sound.destination);
     audioStart = sound.currentTime - elapsed;
     source.start(Math.max(audioStart, sound.currentTime), Math.max(0, elapsed));
-    music.volume = .07;
-    source.onended = () => { music.volume = .35; };
+    if (music) {
+        music.volume = .07;
+        source.onended = () => { music.volume = .35; };
+    }
 }
 
 function clock() {
@@ -47,7 +51,7 @@ function align(state, latency) {
         source.onended = null;
         source.stop();
         source = null;
-        music.volume = .35;
+        if (music) music.volume = .35;
     }
     activeNames = [];
     timeline = id ? {id, origin: performance.now() + state.start - state.serverTime - latency} : null;
@@ -175,10 +179,14 @@ document.getElementById("raffle-track")?.addEventListener("change", event => {
         track = URL.createObjectURL(file); music.src = track; music.volume = .35;
     }
 });
-fullscreen?.addEventListener("click", async () => {
+fullscreen?.addEventListener("click", () => {
     const request = document.documentElement.requestFullscreen?.();
     if (request) request.catch(() => {});
     if (track) music.play().catch(() => {});
+    enableScore();
+});
+
+async function enableScore() {
     try {
         const Audio = window.AudioContext || window.webkitAudioContext;
         sound ||= new Audio();
@@ -189,10 +197,57 @@ fullscreen?.addEventListener("click", async () => {
             clip = await sound.decodeAudioData(await response.arrayBuffer());
         }
         audioError = "";
-        fullscreen.textContent = "전체화면 · 소리 켜짐";
+        if (fullscreen) fullscreen.textContent = "전체화면 · 소리 켜짐";
         playScore();
     } catch {
-        audioError = "효과음 준비 실패 · 전체화면을 나간 뒤 소리를 다시 켜 주세요.";
+        audioError = "효과음 준비 실패 · 소리를 다시 켜 주세요.";
+        if (localScore) localScore.checked = false;
         notice.textContent = audioError;
     }
-});
+}
+
+if (localScore) {
+    const consoleView = document.getElementById("raffle-console");
+    const expand = document.getElementById("local-fullscreen");
+    expand.hidden = !document.fullscreenEnabled;
+    document.getElementById("leave-console").addEventListener("click", () => document.exitFullscreen());
+    expand.addEventListener("click", () => {
+        if (localScore.checked) enableScore();
+        consoleView.requestFullscreen().catch(() => {});
+    });
+    localScore.addEventListener("change", () => {
+        if (localScore.checked) enableScore();
+        else {
+            source?.stop();
+            source = null;
+            audioError = "";
+        }
+    });
+    // Keep the audio context and fullscreen alive across draws.
+    consoleView.addEventListener("submit", async event => {
+        const button = event.submitter;
+        if (button?.value !== "auto") return;
+        event.preventDefault();
+        if (button.disabled) return;
+        const data = new URLSearchParams(new FormData(event.target));
+        data.set("operation", "auto");
+        button.disabled = true;
+        button.textContent = "추첨 준비 중…";
+        if (localScore.checked) enableScore();
+        try {
+            const response = await fetch(event.target.action, {
+                method: "POST", body: data, signal: AbortSignal.timeout(10000)
+            });
+            if (new URL(response.url).pathname === "/admin/login") {
+                location.assign("/admin/login");
+                return;
+            }
+            if (!response.ok) throw Error();
+            const result = new URL(response.url).searchParams.get("result");
+            if (result !== "rolling") location.replace(response.url);
+        } catch {
+            // Reload state without repeating a possibly committed draw.
+            location.reload();
+        }
+    });
+}

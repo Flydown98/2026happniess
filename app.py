@@ -235,6 +235,9 @@ def init_database():
             person_id INTEGER NOT NULL, stage TEXT NOT NULL, companion_id INTEGER NOT NULL,
             account TEXT NOT NULL, status TEXT NOT NULL, reference TEXT, code TEXT,
             PRIMARY KEY(person_id, stage))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS selected_reminders (
+            version TEXT PRIMARY KEY, due INTEGER NOT NULL, recipients TEXT NOT NULL,
+            state TEXT NOT NULL DEFAULT 'waiting', queued INTEGER NOT NULL DEFAULT 0)""")
         db.execute("""CREATE TABLE IF NOT EXISTS reminder_schedule (
             id INTEGER PRIMARY KEY CHECK(id=1), due INTEGER NOT NULL, state TEXT NOT NULL,
             version TEXT NOT NULL, queued INTEGER NOT NULL DEFAULT 0)""")
@@ -378,6 +381,40 @@ def draw_winner(expected_round, demo=False, epoch=None, operation="draw"):
         winner = secrets.choice(list(candidates))
         db.execute(f"INSERT INTO {table}(round, person_id) VALUES (?, ?)", (next_round, winner))
     return "drawn"
+
+
+RESETTABLE = {"pending", "unknown", "confirmed", "failed"}
+
+
+def delivery_snapshot(row, stage):
+    ticket = stage == "ticket"
+    return signature(repr(("reset-one", stage, row["id"], row["ticket"], row["phone"],
+                           row["status"] if ticket else row["delivery"],
+                           row["reference"] if ticket else row["notice_reference"],
+                           row["ticket_attempt_at"] if ticket else row["notice_code"])))
+
+
+def reset_one_delivery(stage, person_id, snapshot):
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if stage == "ticket":
+            row = db.execute("SELECT * FROM applications WHERE id=?", (person_id,)).fetchone()
+        elif stage in STAGES:
+            row = db.execute("""SELECT a.*, n.status AS delivery, n.reference AS notice_reference,
+                n.code AS notice_code FROM applications a JOIN notices n ON n.person_id=a.id
+                WHERE a.id=? AND n.stage=?""", (person_id, stage)).fetchone()
+        else:
+            return False
+        if not row or snapshot != delivery_snapshot(row, stage):
+            return False
+        if (row["status"] if stage == "ticket" else row["delivery"]) not in RESETTABLE:
+            return False
+        if stage == "ticket":
+            db.execute("""UPDATE applications SET status='new', reference=NULL, code=NULL,
+                confirmed_at=NULL, ticket_attempt_at=NULL, ticket_account=NULL WHERE id=?""", (person_id,))
+        else:
+            db.execute("DELETE FROM notices WHERE person_id=? AND stage=?", (person_id, stage))
+        return True
 
 
 def reset_snapshot(rows):
@@ -548,7 +585,7 @@ def issue_next_ticket(arrival=False):
 
 def notice_rows(db, stage):
     return db.execute("""SELECT a.*, g.name AS guest, g.canceled_at AS guest_canceled,
-        n.status AS delivery, n.code AS notice_code FROM applications a
+        n.status AS delivery, n.reference AS notice_reference, n.code AS notice_code FROM applications a
         LEFT JOIN applications g ON g.id=a.companion_id AND g.category='복지관 이용인'
         LEFT JOIN notices n ON n.person_id=a.id AND n.stage=?
         ORDER BY a.name, a.phone""", (stage,)).fetchall()
@@ -635,6 +672,59 @@ REMINDER_DAY = CHECK_IN_OPENS_AT.replace(hour=0) - timedelta(days=1)
 REMINDER_END = int((REMINDER_DAY + timedelta(days=1)).timestamp())
 
 
+def reminder_time(day, clock):
+    if not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", clock):
+        raise ValueError("발송할 시와 분을 선택하세요.")
+    hour, minute = map(int, clock.split(":"))
+    if day is None:
+        day = REMINDER_DAY.date().isoformat()
+    try:
+        date = datetime.strptime(day, "%Y-%m-%d")
+    except ValueError:
+        raise ValueError("발송 날짜를 선택해 주세요.") from None
+    if date.year >= 9999:
+        raise ValueError("발송 연도를 확인해 주세요.")
+    due = int(date.replace(hour=hour, minute=minute, tzinfo=KST).timestamp())
+    if due <= time.time():
+        raise ValueError("이미 지난 시각입니다. 미래 시각을 선택하세요.")
+    if not any(provider_for(category, "reminder_" + mode) for category in CATEGORIES for mode in ("common", "solo", "paired")):
+        raise ValueError("전날 안내 템플릿을 먼저 연결해 주세요.")
+    return due
+
+
+def recipient_key(row):
+    # Stable across restarts. Never redirect a reservation to a replacement participant.
+    identity = (row["id"], row["ticket"], row["phone"], row["companion_id"],
+                account_for(row["category"]), selected_notice_variant(row, "reminder"),
+                notice_template_id(row, "reminder"))
+    return hashlib.sha256(repr(identity).encode()).hexdigest()
+
+
+def save_selected_reminder(day, clock, recipients):
+    targets = set(recipients)
+    if not targets:
+        raise ValueError("예약할 사람을 한 명 이상 선택하세요.")
+    with template_lock, database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        due = reminder_time(day, clock)
+        available = {recipient_key(r) for r in notice_rows(db, "reminder")
+                     if not r["delivery"] and not notice_problem(r, "reminder")}
+        if not targets <= available:
+            raise ValueError("선택한 사람의 정보나 발송 상태가 변경되었습니다. 다시 선택해 주세요.")
+        for row in db.execute("SELECT recipients FROM selected_reminders WHERE state='waiting'"):
+            if targets.intersection(json.loads(row["recipients"])):
+                raise ValueError("이미 선택 예약 중인 사람이 있습니다. 예약 목록을 확인하세요.")
+        db.execute("INSERT INTO selected_reminders(version,due,recipients) VALUES(?,?,?)",
+                   (secrets.token_hex(12), due, json.dumps(sorted(targets))))
+    send_ready.set()
+
+
+def cancel_selected_reminder(version):
+    with database() as db:
+        if not db.execute("DELETE FROM selected_reminders WHERE version=? AND state='waiting'", (version,)).rowcount:
+            raise ValueError("이미 취소되었거나 처리된 선택 예약입니다.")
+
+
 def change_reminder_schedule(clock, version, cancel=False, *, day=None):
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
@@ -647,22 +737,7 @@ def change_reminder_schedule(clock, version, cancel=False, *, day=None):
             db.execute("UPDATE reminder_schedule SET state='canceled', version=? WHERE id=1",
                        (secrets.token_hex(12),))
             return
-        if not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", clock):
-            raise ValueError("발송할 시와 분을 선택하세요.")
-        hour, minute = map(int, clock.split(":"))
-        if day is None:
-            day = REMINDER_DAY.date().isoformat()
-        try:
-            date = datetime.strptime(day, "%Y-%m-%d")
-        except ValueError:
-            raise ValueError("발송 날짜를 선택해 주세요.") from None
-        if date.year >= 9999:
-            raise ValueError("발송 연도를 확인해 주세요.")
-        due = int(date.replace(hour=hour, minute=minute, tzinfo=KST).timestamp())
-        if due <= time.time():
-            raise ValueError("이미 지난 시각입니다. 미래 시각을 선택하세요.")
-        if not any(provider_for(category, "reminder_" + mode) for category in CATEGORIES for mode in ("common", "solo", "paired")):
-            raise ValueError("전날 안내 템플릿을 먼저 연결해 주세요.")
+        due = reminder_time(day, clock)
         db.execute("""INSERT OR REPLACE INTO reminder_schedule(id,due,state,version,scope) VALUES(1,?,'waiting',?,'all')""",
                    (due, secrets.token_hex(12)))
     send_ready.set()
@@ -671,23 +746,35 @@ def change_reminder_schedule(clock, version, cancel=False, *, day=None):
 def process_due_reminder():
     with template_lock, database() as db:
         now = time.time()
-        due_query = "SELECT scope, due FROM reminder_schedule WHERE id=1 AND state='waiting' AND due<=?"
-        if not db.execute(due_query, (now,)).fetchone():
+        due_query = """SELECT due,version,recipients,'selected' AS scope FROM selected_reminders
+                       WHERE state='waiting' AND due<=?
+                       UNION ALL SELECT due,version,NULL,scope FROM reminder_schedule
+                       WHERE state='waiting' AND due<=? ORDER BY due, recipients DESC"""
+        if not db.execute(due_query, (now, now)).fetchone():
             return
         db.execute("BEGIN IMMEDIATE")
         now = time.time()
-        schedule = db.execute(due_query, (now,)).fetchone()
-        if not schedule:
-            return
-        rows = []
-        scheduled = datetime.fromtimestamp(schedule["due"], KST)
-        expires = int((scheduled.replace(hour=0, minute=0, second=0) + timedelta(days=1)).timestamp())
-        if now < expires:
-            rows = [r for r in notice_rows(db, "reminder") if not r["delivery"] and not notice_problem(r, "reminder")
-                    and (schedule["scope"] == "all" or activity_category in (r["category"] or "").split(" / "))]
-            enqueue_notices(db, "reminder", rows, expires)
-        db.execute("UPDATE reminder_schedule SET state=?,queued=?,version=? WHERE id=1",
-                   ("processed" if now < expires else "expired", len(rows), secrets.token_hex(12)))
+        for schedule in db.execute(due_query, (now, now)).fetchall():
+            scheduled = datetime.fromtimestamp(schedule["due"], KST)
+            expires = int((scheduled.replace(hour=0, minute=0, second=0) + timedelta(days=1)).timestamp())
+            selected = schedule["scope"] == "selected"
+            rows = []
+            if now < expires:
+                rows = [r for r in notice_rows(db, "reminder")
+                        if not r["delivery"] and not notice_problem(r, "reminder")]
+                if selected:
+                    targets = set(json.loads(schedule["recipients"]))
+                    rows = [r for r in rows if recipient_key(r) in targets]
+                elif schedule["scope"] != "all":
+                    rows = [r for r in rows if activity_category in (r["category"] or "").split(" / ")]
+                enqueue_notices(db, "reminder", rows, expires)
+            state = "processed" if now < expires else "expired"
+            if selected:
+                db.execute("UPDATE selected_reminders SET state=?,queued=? WHERE version=?",
+                           (state, len(rows), schedule["version"]))
+            else:
+                db.execute("UPDATE reminder_schedule SET state=?,queued=?,version=? WHERE id=1",
+                           (state, len(rows), secrets.token_hex(12)))
 
 
 def issue_notice():
@@ -970,7 +1057,7 @@ class App(BaseHTTPRequestHandler):
         if live and self.command == "GET" and self.headers.get("If-None-Match") == revision:
             self.respond(304, headers={"ETag": revision})
             return
-        script = '<script defer src="/live.js"></script>' if live else ""
+        script = '<script defer src="/live.js"></script>' if live or 'id="selected-reminder"' in frame else ""
         if urlsplit(self.path).path == "/admin/raffle" and layout == "dashboard":
             script += '<script defer src="/raffle.js"></script>'
         if live:
@@ -1056,6 +1143,24 @@ class App(BaseHTTPRequestHandler):
             {extra}
             <input type="hidden" name="id" value="{person_id}"><button class="{button_style}">{label}</button></form>"""
 
+    def reset_delivery_form(self, row, stage):
+        if (row["status"] if stage == "ticket" else row["delivery"]) not in RESETTABLE:
+            return ""
+        title = STAGES.get(stage, "참가권")
+        search = parse_qs(urlsplit(self.path).query).get("q", [""])[0][:80]
+        return f"""<details class="delivery-reset" id="reset-{stage}-{row['id']}">
+            <summary>발송 기록 초기화</summary>
+            <form action="/admin/reset-delivery" method="post">
+            <input type="hidden" name="csrf" value="{csrf}">
+            <input type="hidden" name="stage" value="{stage}">
+            <input type="hidden" name="id" value="{row['id']}">
+            <input type="hidden" name="q" value="{escape(search)}">
+            <input type="hidden" name="snapshot" value="{delivery_snapshot(row, stage)}">
+            <small>이미 요청한 메시지는 회수되지 않습니다. 전체 발송이나 예약 발송에 다시 포함되어 중복 수신할 수 있습니다.</small>
+            <label class="check"><input type="checkbox" name="confirm" value="yes" required>
+            {escape(row['name'])}님의 {title} 기록만 초기화합니다.</label>
+            <button class="button-cancel">발송 전으로 변경</button></form></details>"""
+
     def matching_participants(self, rows, search):
         phone_search = re.sub(r"[ -]", "", search)
         for row in rows:
@@ -1066,7 +1171,52 @@ class App(BaseHTTPRequestHandler):
     def messages_redirect(self, **query):
         self.respond(303, headers={"Location": "/admin/messages?" + urlencode(query)})
 
-    def reminder_schedule_panel(self):
+    def selected_reminder_panel(self, ready, today):
+        with database() as db:
+            jobs = db.execute("""SELECT * FROM selected_reminders WHERE state='waiting'
+                OR version IN (SELECT version FROM selected_reminders WHERE state!='waiting'
+                               ORDER BY due DESC LIMIT 5)
+                ORDER BY state='waiting' DESC, due""").fetchall()
+        available = {recipient_key(r): r for r in ready}
+        pending = set()
+        history = []
+        for job in jobs:
+            due = datetime.fromtimestamp(job["due"], KST).strftime("%Y-%m-%d %H:%M")
+            keys = json.loads(job["recipients"])
+            if job["state"] == "waiting":
+                pending.update(keys)
+                names = [escape(available[k]["name"]) + " (" + escape(available[k]["phone"][-4:]) + ")"
+                         for k in keys if k in available]
+                if len(names) < len(keys):
+                    names.append(f"정보 변경 또는 발송 제외 {len(keys)-len(names)}명")
+                history.append(f"""<form method="post" action="/admin/schedule-reminder">
+                    <strong>{due} · 선택 예약 {len(keys)}명</strong><p>{', '.join(names)}</p>
+                    <input type="hidden" name="csrf" value="{csrf}">
+                    <input type="hidden" name="version" value="{job['version']}">
+                    <button class="button-quiet" name="action" value="cancel-selected">선택 예약 취소</button></form>""")
+            else:
+                result = "기한 종료" if job["state"] == "expired" else f"대기열 등록 {job['queued']}명"
+                history.append(f"<small>{due} · 선택 {len(keys)}명 중 {result}</small>")
+        options = "".join(f"""<label class="check"><input type="checkbox" name="recipient" value="{key}">
+            <strong>{escape(r['name'])}</strong> {escape(r['phone'])}</label>"""
+            for key, r in available.items() if key not in pending)
+        return f"""<section class="participant-edit selected-reminder">
+            <h2>선택 예약 발송</h2>
+            <div id="live-selected-jobs" data-live>{''.join(history)}</div>
+            <form id="selected-reminder" method="post" action="/admin/schedule-reminder">
+              <input type="hidden" name="csrf" value="{csrf}">
+              <p>전체 예약과 별도로 저장됩니다. 먼저 발송한 사람은 이후 예약에서 제외됩니다.</p>
+              <input type="search" aria-label="예약 대상 검색" placeholder="이름 또는 전화번호 검색">
+              <div class="recipient-list" id="live-recipients" data-live>{options or "선택 가능한 미발송 참가자가 없습니다."}</div>
+              <output aria-live="polite">선택 0명</output>
+              <div class="fields"><label>발송 날짜<input name="day" type="date" min="{today}" value="{today}" required></label>
+              <label>시각 (한국시간)<input name="clock" type="time" required></label></div>
+              <label class="check"><input type="checkbox" name="confirm" value="yes" required>
+              테스트도 실제 알림톡이 발송되며 비용이 발생합니다.</label>
+              <button name="action" value="save-selected">선택한 사람만 예약</button>
+            </form></section>"""
+
+    def reminder_schedule_panel(self, ready):
         with database() as db:
             schedule = db.execute("SELECT * FROM reminder_schedule WHERE id=1").fetchone()
         state = schedule["state"] if schedule else ""
@@ -1081,15 +1231,15 @@ class App(BaseHTTPRequestHandler):
             status += " · 기존 활동지원사 예약입니다. 전체 대상으로 변경하려면 예약 변경을 누르세요."
         hidden = f'<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="version" value="{schedule["version"] if schedule else ""}">'
         cancel = f'<form action="/admin/schedule-reminder" method="post">{hidden}<button name="action" value="cancel" class="button-quiet">예약 취소</button></form>' if state == "waiting" else ""
-        return f"""<section id="live-reminder-schedule" data-live class="participant-edit">
-            <h2>예약 발송</h2><p>한국시간 · {status}</p>
+        return self.selected_reminder_panel(ready, today) + f"""<section id="live-reminder-schedule" data-live class="participant-edit">
+            <h2>전체 예약 발송</h2><p>한국시간 · {status}</p>
             <form class="application" action="/admin/schedule-reminder" method="post">{hidden}
               <label>발송 날짜<input name="day" type="date" min="{today}" value="{day}" required></label>
               <label>발송 시각<input name="clock" type="time" value="{clock}" required></label>
               <small>‘내일’ 문구가 들어간 안내는 행사 전날로 예약하세요. 발송은 선택한 날짜 자정까지 진행됩니다.</small>
               <label class="check"><input type="checkbox" name="confirm" value="yes" required>
                 예약 시각의 명단에서 발송 가능한 미발송 참가자 전체에게 보냅니다.</label>
-              <button name="action" value="save">{"예약 변경" if state == "waiting" else "발송 예약"}</button>
+              <button name="action" value="save">{"예약 변경" if state == "waiting" else "전체 발송 예약"}</button>
             </form>{cancel}</section>"""
 
     def show_notices(self, stage, notice=""):
@@ -1133,6 +1283,7 @@ class App(BaseHTTPRequestHandler):
                 variant = selected_notice_variant(row, stage)
                 template_label = {"solo": "단독", "paired": "동반", "common": "공통"}[variant.split("_")[1]]
                 action = f"<small>발송할 템플릿 · {template_label}</small>" + action
+            action += self.reset_delivery_form(row, stage)
             records.append(f"""<tr><td data-label="{person_heading}">{escape(row['name'])}</td>
                 <td data-label="전화번호">{escape(row['phone'])}</td><td data-label="참석 형태">{escape(companion)} {edit}</td>
                 <td data-label="발송 상태">{state}<small>{escape(problem or row['notice_code'] or '')}</small>{action}</td></tr>""")
@@ -1158,7 +1309,7 @@ class App(BaseHTTPRequestHandler):
             <details class="participant-edit"><summary>{STAGES[stage]} 템플릿 설정</summary>
             <p>전체 참가자에게 보낼 승인 템플릿 ID를 입력하세요. {"참석 형태에 맞는 템플릿이 있으면 우선 사용하고, 그 외에는 공통 템플릿을 사용합니다." if stage == "receipt" else "공통 템플릿을 설정하면 단독·동반 모두 공통 문구를 사용합니다."} 비워서 저장하면 Railway 설정을 사용합니다.</p>
             {''.join(forms)}</details>
-            {self.reminder_schedule_panel() if stage == "reminder" else ""}
+            {self.reminder_schedule_panel(ready) if stage == "reminder" else ""}
             <div id="live-notice-queue" data-live><p>{summary}</p>{explanation}{bulk}</div>
             <div class="table-wrap"><table><thead><tr><th>{person_heading}</th><th>전화번호</th><th>참석 형태</th><th>발송 상태</th></tr></thead>
             <tbody id="live-notices" data-live>{''.join(records) or '<tr><td colspan="4">표시할 참가자가 없습니다.</td></tr>'}</tbody>
@@ -1278,6 +1429,7 @@ class App(BaseHTTPRequestHandler):
                 if row["status"] in ("pending", "unknown") and row["reference"]:
                     button = "결과 확인 후 실패 시 재발송"
                 ticket_actions += self.action_form("send", person_id, button, snapshot=bulk_snapshot([row]))
+            ticket_actions += self.reset_delivery_form(row, "ticket")
             arrival_message = "—"
             if row["arrived_at"] or row["arrival_status"] != "new":
                 delivery = row["arrival_status"]
@@ -1857,6 +2009,7 @@ class App(BaseHTTPRequestHandler):
                     "send-arrival": "도착 알림톡을 발송 대기열에 추가했습니다.",
                     "ticket-reconciled-failed": "발송 실패로 정리했습니다. 다시 보내려면 참가권 발송을 누르세요.",
                     "ticket-reconciled-confirmed": "솔라피가 수신 성공을 확인해 성공 상태로 반영했습니다.",
+                    "delivery-reset": "한 명의 발송 기록을 발송 전으로 변경했습니다. 메시지를 새로 발송하지 않았습니다.",
                     "reset-changed": "발송 상태가 변경되었습니다. 현재 기록을 다시 확인해 주세요.",
                     "bulk-changed": "발송 대상이 변경되었습니다. 현재 인원을 확인하고 다시 발송해 주세요.",
                     "ticket-not-queued": "발송 대기열에 추가하지 않았습니다. 수신 상태, 1분 대기 여부 또는 솔라피 연결을 확인해 주세요.",
@@ -1964,7 +2117,8 @@ class App(BaseHTTPRequestHandler):
     def urlencoded_form(self):
         if self.headers.get_content_type() != "application/x-www-form-urlencoded":
             raise ValueError
-        return parse_qs(self.form_body(4096).decode(), max_num_fields=12,
+        schedule = urlsplit(self.path).path == "/admin/schedule-reminder"
+        return parse_qs(self.form_body(512000 if schedule else 4096).decode(), max_num_fields=6000 if schedule else 12,
                         keep_blank_values=urlsplit(self.path).path == "/admin/participants/edit")
 
     def do_POST(self):
@@ -1974,7 +2128,7 @@ class App(BaseHTTPRequestHandler):
             return
         action = path.removeprefix("/admin/")
         on_site = ("arrive", "meal", "ticket-link", "cancel-arrival", "cancel-meal", "send-arrival", "withdraw", "restore-participation", "mark-ticket-failed")
-        if not path.startswith("/admin/") or action not in ("login", "logout", "participants", "participants/edit", "participants/delete", "import", "send", "send-all", "send-notices", "notice-template", "schedule-reminder", "reset-ticket-history", "test-alimtalk", "raffle", *on_site):
+        if not path.startswith("/admin/") or action not in ("login", "logout", "participants", "participants/edit", "participants/delete", "import", "send", "send-all", "send-notices", "notice-template", "schedule-reminder", "reset-delivery", "reset-ticket-history", "test-alimtalk", "raffle", *on_site):
             self.respond(404)
             return
         if path != "/admin/login" and not self.authenticated():
@@ -2084,14 +2238,29 @@ class App(BaseHTTPRequestHandler):
                 self.show_notices(stage, str(error))
                 return
             self.messages_redirect(stage=stage, event="template-saved")
+        elif action == "reset-delivery":
+            stage = form.get("stage", [""])[0]
+            if form.get("confirm") != ["yes"] or stage not in ("ticket", *STAGES):
+                self.respond(400)
+                return
+            changed = reset_one_delivery(stage, form.get("id", [""])[0], form.get("snapshot", [""])[0])
+            self.messages_redirect(stage=stage, q=form.get("q", [""])[0][:80],
+                                   event="delivery-reset" if changed else "reset-changed")
         elif action == "schedule-reminder":
             operation = form.get("action", [""])[0]
-            if operation not in ("save", "cancel") or (operation == "save" and form.get("confirm") != ["yes"]):
-                self.show_notices("reminder", "예약 발송 대상을 확인해 주세요.")
-                return
+            version = form.get("version", [""])[0]
+            day, clock = form.get("day", [""])[0], form.get("clock", [""])[0]
             try:
-                change_reminder_schedule(form.get("clock", [""])[0], form.get("version", [""])[0], operation == "cancel",
-                                         day=form.get("day", [""])[0])
+                if form.get("action") != [operation] or (operation in ("save", "save-selected") and form.get("confirm") != ["yes"]):
+                    raise ValueError("예약 발송 대상을 확인해 주세요.")
+                if operation == "save-selected":
+                    save_selected_reminder(day, clock, form.get("recipient", []))
+                elif operation == "cancel-selected":
+                    cancel_selected_reminder(version)
+                elif operation in ("save", "cancel") and "recipient" not in form:
+                    change_reminder_schedule(clock, version, operation == "cancel", day=day)
+                else:
+                    raise ValueError("예약 발송 방식을 확인해 주세요.")
             except ValueError as error:
                 self.show_notices("reminder", str(error))
                 return

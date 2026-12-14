@@ -46,7 +46,13 @@ async function refresh() {
             const link = inside && active.matches("a[href]") ? active.getAttribute("href") : null;
             const participant = form?.elements.namedItem("id")?.value;
             const summaryId = inside && active.matches("summary") ? active.parentElement.id : null;
+            if (current.id === "live-recipients") {
+                const selected = new Set(new FormData(picker).getAll("recipient"));
+                for (const box of next.querySelectorAll("input")) box.checked = selected.has(box.value);
+                picker.elements.confirm.checked = false;
+            }
             current.replaceWith(next);
+            if (next.id === "live-recipients") updateRecipients();
             if (summaryId) document.getElementById(summaryId)?.querySelector("summary")?.focus({ preventScroll: true });
             if (link) {
                 const replacement = Array.from(next.querySelectorAll("a[href]"))
@@ -71,4 +77,24 @@ async function refresh() {
     }
 }
 
-window.setTimeout(refresh, delay);
+if (revision) window.setTimeout(refresh, delay);
+
+const picker = document.getElementById("selected-reminder");
+function updateRecipients() {
+    if (!picker) return;
+    const compact = value => value.replace(/[\s-]/g, "").toLowerCase();
+    const query = compact(picker.querySelector("input[type=search]").value);
+    const selected = [];
+    for (const box of picker.querySelectorAll("[name=recipient]")) {
+        const label = box.closest("label");
+        label.hidden = !compact(label.textContent).includes(query);
+        if (box.checked) selected.push(label.textContent.trim());
+    }
+    picker.querySelector("output").textContent = "선택 " + selected.length + "명  " + selected.join(", ");
+    picker.querySelector("button").disabled = !selected.length;
+}
+picker?.addEventListener("input", event => {
+    if (event.target.name === "recipient") picker.elements.confirm.checked = false;
+    updateRecipients();
+});
+updateRecipients();

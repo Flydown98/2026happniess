@@ -522,3 +522,18 @@ select {
 .affiliations label { display: inline-flex; align-items: center; gap: .4rem; min-height: 2.25rem; cursor: pointer; }
 .affiliations input[type=checkbox] { width: 1.1rem; height: 1.1rem; margin: 0; accent-color: #5235ad; }
 .affiliations small { flex-basis: 100%; }
+
+.selected-reminder form, #live-selected-jobs, .delivery-reset form, #live-reminder-schedule .application {
+  display: grid; gap: .75rem; min-width: 0;
+}
+.selected-reminder .fields { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); }
+.selected-reminder input { min-width: 0; }
+.selected-reminder .check input, .delivery-reset input { flex-shrink: 0; }
+.recipient-list { max-height: 14rem; overflow: auto; border: 1px solid var(--line); border-radius: .7rem; }
+.recipient-list label { padding: .7rem; cursor: pointer; flex-wrap: wrap; }
+.recipient-list label[hidden] { display: none; }
+.recipient-list label:has(:checked) { background: #e3f6ef; }
+.selected-reminder output { color: var(--purple); overflow-wrap: anywhere; }
+.delivery-reset { margin-top: .4rem; max-width: 21rem; white-space: normal; }
+.delivery-reset summary { color: #983d31; cursor: pointer; font-size: .85rem; }
+.delivery-reset form { padding: .7rem; background: #fff6f3; border-radius: .6rem; }

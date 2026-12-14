@@ -24,6 +24,7 @@ from roster import CATEGORY_OPTIONS, STAFF_GROUPS, affiliation, UNLINKED_COMPANI
 from solapi import Solapi
 
 KST = timezone(timedelta(hours=9))
+CHECK_IN_TEST_START = datetime(2026, 12, 14, tzinfo=KST)
 CHECK_IN_OPENS_AT = datetime(2026, 12, 17, 16, tzinfo=KST)
 ROOT = Path(__file__).resolve().parent
 DB = Path(os.environ.get("DB_PATH", ROOT / "data" / "applications.sqlite3"))
@@ -922,6 +923,11 @@ def ticket_path(db, person_id):
         WHERE id = ? RETURNING confirmation_token
     """, (secrets.token_urlsafe(32), person_id)).fetchone()
     return f"/confirm/{row['confirmation_token']}" if row else None
+
+
+def ticket_checkin_open(now):
+    event_midnight = CHECK_IN_OPENS_AT.replace(hour=0)
+    return CHECK_IN_TEST_START <= now < event_midnight or now >= CHECK_IN_OPENS_AT
 
 
 def needs_staff_confirmation(now):
@@ -1965,7 +1971,7 @@ class App(BaseHTTPRequestHandler):
         arrived = bool(row["arrived_at"])
         meal_received = bool(row["meal_at"])
         now = datetime.now(KST)
-        before_open = now < CHECK_IN_OPENS_AT
+        before_open = not ticket_checkin_open(now)
         review = needs_staff_confirmation(now)
         prompt = ""
         if review and not arrived:
@@ -2064,7 +2070,7 @@ class App(BaseHTTPRequestHandler):
                 row = db.execute("""SELECT id,name,arrived_at FROM applications WHERE id=? AND id=?
                     AND category='복지관 이용인' AND canceled_at IS NULL""", (guest_id, row["companion_id"])).fetchone()
         now = datetime.now(KST)
-        if row and (step == "meal" or now >= CHECK_IN_OPENS_AT):
+        if row and (step == "meal" or ticket_checkin_open(now)):
             # A stale page or browser without dialog support still needs the second tap.
             if step == "arrive" and needs_staff_confirmation(now) and not row["arrived_at"]:
                 self.render("참여 확인 전 안내", staff_prompt(path, row, proof_key, guest_id), layout="ticket")

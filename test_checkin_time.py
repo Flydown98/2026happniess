@@ -25,6 +25,23 @@ class TicketOpening(TestCase):
                 client = HTTPConnection(*server.server_address)
                 try:
                     with patch.object(app, "datetime", wraps=datetime) as clock:
+                        for day, hour, minute, second, enabled in (
+                            (13, 23, 59, 59, False), (14, 0, 0, 0, True),
+                            (15, 16, 30, 0, True), (16, 23, 59, 59, True),
+                            (17, 0, 0, 0, False),
+                        ):
+                            clock.now.return_value = datetime(2026, 12, day, hour, minute, second, tzinfo=app.KST)
+                            client.request("GET", path)
+                            page = client.getresponse().read().decode()
+                            self.assertEqual('value="arrive">' in page, enabled)
+                            self.assertNotIn("<dialog", page)
+                            client.request("POST", path, data, {"Content-Type": "application/x-www-form-urlencoded"})
+                            client.getresponse().read()
+                            with app.database() as db:
+                                arrived = db.execute("SELECT arrived_at FROM applications").fetchone()[0]
+                                self.assertEqual(bool(arrived), enabled)
+                            if enabled:
+                                app.record_on_site("cancel-arrival", 1)
                         clock.now.return_value = datetime(2026, 12, 17, 6, 59, 59, tzinfo=timezone.utc)
                         for route in (path, "/arrival/" + token):
                             client.request("GET", route)

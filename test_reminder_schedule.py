@@ -140,3 +140,48 @@ class SelectedReminder(TestCase):
                 db.execute("UPDATE applications SET status=? WHERE id=1", (state,))
                 current = app.delivery_snapshot(app.notice_rows(db, "ticket")[0], "ticket")
             self.assertFalse(app.reset_one_delivery("ticket", 1, current))
+
+    def test_six_selected_five_queued_and_legacy_history(self):
+        app.import_participants([("추가5", "01000000005", "기타", True),
+                                 ("추가6", "01000000006", "기타", True)])
+        with app.database() as db:
+            people = app.notice_rows(db, "reminder")
+        app.save_selected_reminder(None, "10:00", [app.recipient_key(r) for r in people])
+        with app.database() as db:
+            app.enqueue_notices(db, "reminder", [people[0]])
+            db.execute("UPDATE notices SET status='pending',code='2000'")
+        self.now.return_value = self.due
+        app.process_due_reminder()
+        with app.database() as db:
+            people = app.notice_rows(db, "reminder")
+            self.assertEqual(sum(r["delivery"] == "queued" for r in people), 5)
+            self.assertEqual(db.execute("SELECT queued FROM selected_reminders").fetchone()[0], 5)
+        def panel():
+            return app.App.selected_reminder_panel(None, [], app.REMINDER_DAY.date(), people)
+        self.assertIn("제외 · 기존 발송 기록 · 알림톡 결과 대기", panel())
+        with app.database() as db:
+            db.execute("UPDATE selected_reminders SET audit=NULL")
+        legacy = panel()
+        self.assertIn("선택 6명 · 대기열 등록 5명 · 제외 1명", legacy)
+        self.assertIn("즉시 발송 기록 · 2000", legacy)
+        self.assertIn("개인별 처리 기록이 없어", legacy)
+        self.assertNotIn("제외 · 기존 발송 기록", legacy)
+        for r in people:
+            self.assertIn(f"{r['name']} ({r['phone'][-4:]})", legacy)
+            self.assertNotIn(r["phone"], legacy)
+
+    def test_changed_recipient_still_identified_but_not_sent(self):
+        app.save_selected_reminder(None, "10:00", self.keys[:2])
+        with app.database() as db:
+            db.execute("UPDATE applications SET phone='01099999999' WHERE id=1")
+            db.execute("UPDATE applications SET canceled_at=CURRENT_TIMESTAMP WHERE id=2")
+        self.now.return_value = self.due
+        app.process_due_reminder()
+        with app.database() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM notices").fetchone()[0], 0)
+            db.execute("UPDATE applications SET canceled_at=NULL")
+            people = app.notice_rows(db, "reminder")
+        panel = app.App.selected_reminder_panel(None, [], app.REMINDER_DAY.date(), people)
+        self.assertIn("사람1 (9999)", panel)
+        self.assertIn("제외 · 전화번호", panel)
+        self.assertIn("제외 · 참여 취소", panel)

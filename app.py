@@ -238,6 +238,8 @@ def init_database():
         db.execute("""CREATE TABLE IF NOT EXISTS selected_reminders (
             version TEXT PRIMARY KEY, due INTEGER NOT NULL, recipients TEXT NOT NULL,
             state TEXT NOT NULL DEFAULT 'waiting', queued INTEGER NOT NULL DEFAULT 0)""")
+        if "audit" not in {r["name"] for r in db.execute("PRAGMA table_info(selected_reminders)")}:
+            db.execute("ALTER TABLE selected_reminders ADD COLUMN audit TEXT")
         db.execute("""CREATE TABLE IF NOT EXISTS reminder_schedule (
             id INTEGER PRIMARY KEY CHECK(id=1), due INTEGER NOT NULL, state TEXT NOT NULL,
             version TEXT NOT NULL, queued INTEGER NOT NULL DEFAULT 0)""")
@@ -585,7 +587,7 @@ def issue_next_ticket(arrival=False):
 
 def notice_rows(db, stage):
     return db.execute("""SELECT a.*, g.name AS guest, g.canceled_at AS guest_canceled,
-        n.status AS delivery, n.reference AS notice_reference, n.code AS notice_code FROM applications a
+        n.status AS delivery, n.expires_at AS notice_expiry, n.reference AS notice_reference, n.code AS notice_code FROM applications a
         LEFT JOIN applications g ON g.id=a.companion_id AND g.category='복지관 이용인'
         LEFT JOIN notices n ON n.person_id=a.id AND n.stage=?
         ORDER BY a.name, a.phone""", (stage,)).fetchall()
@@ -700,6 +702,24 @@ def recipient_key(row):
     return hashlib.sha256(repr(identity).encode()).hexdigest()
 
 
+def reminder_identity(row):
+    # Keep a stable lookup across phone/template edits without retaining contact details.
+    return hashlib.sha256(row["ticket"].encode()).hexdigest()
+
+
+def reminder_exclusion(row, key):
+    if row is None:
+        return "명단 삭제 또는 예약 정보 불일치"
+    if row["delivery"]:
+        return "기존 발송 기록 · " + labels[row["delivery"]]
+    problem = notice_problem(row, "reminder")
+    if problem:
+        return problem
+    if recipient_key(row) != key:
+        return "전화번호·동반 정보·발송 계정 또는 템플릿 변경"
+    return ""
+
+
 def save_selected_reminder(day, clock, recipients):
     targets = set(recipients)
     if not targets:
@@ -707,15 +727,16 @@ def save_selected_reminder(day, clock, recipients):
     with template_lock, database() as db:
         db.execute("BEGIN IMMEDIATE")
         due = reminder_time(day, clock)
-        available = {recipient_key(r) for r in notice_rows(db, "reminder")
+        available = {recipient_key(r): reminder_identity(r) for r in notice_rows(db, "reminder")
                      if not r["delivery"] and not notice_problem(r, "reminder")}
-        if not targets <= available:
+        if not targets <= available.keys():
             raise ValueError("선택한 사람의 정보나 발송 상태가 변경되었습니다. 다시 선택해 주세요.")
         for row in db.execute("SELECT recipients FROM selected_reminders WHERE state='waiting'"):
             if targets.intersection(json.loads(row["recipients"])):
                 raise ValueError("이미 선택 예약 중인 사람이 있습니다. 예약 목록을 확인하세요.")
-        db.execute("INSERT INTO selected_reminders(version,due,recipients) VALUES(?,?,?)",
-                   (secrets.token_hex(12), due, json.dumps(sorted(targets))))
+        audit = {key: {"person": available[key]} for key in targets}
+        db.execute("INSERT INTO selected_reminders(version,due,recipients,audit) VALUES(?,?,?,?)",
+                   (secrets.token_hex(12), due, json.dumps(sorted(targets)), json.dumps(audit)))
     send_ready.set()
 
 
@@ -746,9 +767,9 @@ def change_reminder_schedule(clock, version, cancel=False, *, day=None):
 def process_due_reminder():
     with template_lock, database() as db:
         now = time.time()
-        due_query = """SELECT due,version,recipients,'selected' AS scope FROM selected_reminders
+        due_query = """SELECT due,version,recipients,audit,'selected' AS scope FROM selected_reminders
                        WHERE state='waiting' AND due<=?
-                       UNION ALL SELECT due,version,NULL,scope FROM reminder_schedule
+                       UNION ALL SELECT due,version,NULL,NULL,scope FROM reminder_schedule
                        WHERE state='waiting' AND due<=? ORDER BY due, recipients DESC"""
         if not db.execute(due_query, (now, now)).fetchone():
             return
@@ -759,19 +780,29 @@ def process_due_reminder():
             expires = int((scheduled.replace(hour=0, minute=0, second=0) + timedelta(days=1)).timestamp())
             selected = schedule["scope"] == "selected"
             rows = []
-            if now < expires:
+            if selected:
+                audit = json.loads(schedule["audit"] or "{}")
+                people = notice_rows(db, "reminder")
+                by_key = {recipient_key(r): r for r in people}
+                by_person = {reminder_identity(r): r for r in people}
+                for key in dict.fromkeys(json.loads(schedule["recipients"])):
+                    entry = audit.setdefault(key, {})
+                    row = by_key.get(key) or by_person.get(entry.get("person"))
+                    reason = reminder_exclusion(row, key) if now < expires else "예약 기한 종료"
+                    entry["reason"] = reason
+                    if not reason:
+                        rows.append(row)
+            elif now < expires:
                 rows = [r for r in notice_rows(db, "reminder")
                         if not r["delivery"] and not notice_problem(r, "reminder")]
-                if selected:
-                    targets = set(json.loads(schedule["recipients"]))
-                    rows = [r for r in rows if recipient_key(r) in targets]
-                elif schedule["scope"] != "all":
+                if schedule["scope"] != "all":
                     rows = [r for r in rows if activity_category in (r["category"] or "").split(" / ")]
+            if rows:
                 enqueue_notices(db, "reminder", rows, expires)
             state = "processed" if now < expires else "expired"
             if selected:
-                db.execute("UPDATE selected_reminders SET state=?,queued=? WHERE version=?",
-                           (state, len(rows), schedule["version"]))
+                db.execute("UPDATE selected_reminders SET state=?,queued=?,audit=? WHERE version=?",
+                           (state, len(rows), json.dumps(audit), schedule["version"]))
             else:
                 db.execute("UPDATE reminder_schedule SET state=?,queued=?,version=? WHERE id=1",
                            (state, len(rows), secrets.token_hex(12)))
@@ -1171,32 +1202,64 @@ class App(BaseHTTPRequestHandler):
     def messages_redirect(self, **query):
         self.respond(303, headers={"Location": "/admin/messages?" + urlencode(query)})
 
-    def selected_reminder_panel(self, ready, today):
+    def selected_reminder_panel(self, ready, today, rows):
         with database() as db:
             jobs = db.execute("""SELECT * FROM selected_reminders WHERE state='waiting'
                 OR version IN (SELECT version FROM selected_reminders WHERE state!='waiting'
-                               ORDER BY due DESC LIMIT 5)
+                               ORDER BY due DESC LIMIT 10)
                 ORDER BY state='waiting' DESC, due""").fetchall()
         available = {recipient_key(r): r for r in ready}
+        by_key = {recipient_key(r): r for r in rows}
+        by_person = {reminder_identity(r): r for r in rows}
         pending = set()
         history = []
         for job in jobs:
             due = datetime.fromtimestamp(job["due"], KST).strftime("%Y-%m-%d %H:%M")
             keys = json.loads(job["recipients"])
-            if job["state"] == "waiting":
+            waiting = job["state"] == "waiting"
+            audit = json.loads(job["audit"] or "{}")
+            items = []
+            for key in keys:
+                entry = audit.get(key, {})
+                row = by_key.get(key) or by_person.get(entry.get("person"))
+                name = "현재 명단과 연결 불가"
+                current = ""
+                if row:
+                    name = f"{row['name']} ({row['phone'][-4:] or '번호 없음'})"
+                    current = labels.get(row["delivery"], "발송 전")
+                    if row["delivery"] and not row["notice_expiry"]:
+                        current += " · 즉시 발송 기록"
+                    if row["notice_code"]:
+                        current += " · " + str(row["notice_code"])
+                    problem = notice_problem(row, "reminder")
+                    if problem:
+                        current += " · " + problem
+                outcome = ""
+                if waiting:
+                    reason = reminder_exclusion(row, key)
+                    outcome = "현재 제외 예정 · " + reason if reason else "예약 중"
+                elif "reason" in entry:
+                    outcome = "제외 · " + entry["reason"] if entry["reason"] else "대기열 등록"
+                detail = f"<small>현재 전날 안내 · {escape(current)}</small>" if current else ""
+                items.append(f"<li><strong>{escape(name)}</strong> {escape(outcome)}{detail}</li>")
+            cancel = note = ""
+            if waiting:
                 pending.update(keys)
-                names = [escape(available[k]["name"]) + " (" + escape(available[k]["phone"][-4:]) + ")"
-                         for k in keys if k in available]
-                if len(names) < len(keys):
-                    names.append(f"정보 변경 또는 발송 제외 {len(keys)-len(names)}명")
-                history.append(f"""<form method="post" action="/admin/schedule-reminder">
-                    <strong>{due} · 선택 예약 {len(keys)}명</strong><p>{', '.join(names)}</p>
+                result = f"선택 예약 {len(keys)}명"
+                cancel = f"""<form method="post" action="/admin/schedule-reminder">
                     <input type="hidden" name="csrf" value="{csrf}">
                     <input type="hidden" name="version" value="{job['version']}">
-                    <button class="button-quiet" name="action" value="cancel-selected">선택 예약 취소</button></form>""")
+                    <button class="button-quiet" name="action" value="cancel-selected">선택 예약 취소</button></form>"""
             else:
-                result = "기한 종료" if job["state"] == "expired" else f"대기열 등록 {job['queued']}명"
-                history.append(f"<small>{due} · 선택 {len(keys)}명 중 {result}</small>")
+                result = f"선택 {len(keys)}명 · 대기열 등록 {job['queued']}명 · 제외 {len(keys)-job['queued']}명"
+                if job["state"] == "expired":
+                    result += " · 기한 종료"
+                if not audit:
+                    note = "<p>이전 예약은 개인별 처리 기록이 없어 현재 상태만 표시합니다. 정보가 변경되거나 삭제된 사람은 확인이 어려울 수 있습니다.</p>"
+            expanded = " open" if not waiting and len(keys) > job["queued"] else ""
+            history.append(f"""<details class="reminder-history" id="job-{job['version']}"{expanded}>
+                <summary>{due} · {result} — 명단 보기</summary>
+                {note}<ul>{''.join(items)}</ul>{cancel}</details>""")
         options = "".join(f"""<label class="check"><input type="checkbox" name="recipient" value="{key}">
             <strong>{escape(r['name'])}</strong> {escape(r['phone'])}</label>"""
             for key, r in available.items() if key not in pending)
@@ -1216,7 +1279,7 @@ class App(BaseHTTPRequestHandler):
               <button name="action" value="save-selected">선택한 사람만 예약</button>
             </form></section>"""
 
-    def reminder_schedule_panel(self, ready):
+    def reminder_schedule_panel(self, ready, rows):
         with database() as db:
             schedule = db.execute("SELECT * FROM reminder_schedule WHERE id=1").fetchone()
         state = schedule["state"] if schedule else ""
@@ -1231,7 +1294,7 @@ class App(BaseHTTPRequestHandler):
             status += " · 기존 활동지원사 예약입니다. 전체 대상으로 변경하려면 예약 변경을 누르세요."
         hidden = f'<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="version" value="{schedule["version"] if schedule else ""}">'
         cancel = f'<form action="/admin/schedule-reminder" method="post">{hidden}<button name="action" value="cancel" class="button-quiet">예약 취소</button></form>' if state == "waiting" else ""
-        return self.selected_reminder_panel(ready, today) + f"""<section id="live-reminder-schedule" data-live class="participant-edit">
+        return self.selected_reminder_panel(ready, today, rows) + f"""<section id="live-reminder-schedule" data-live class="participant-edit">
             <h2>전체 예약 발송</h2><p>한국시간 · {status}</p>
             <form class="application" action="/admin/schedule-reminder" method="post">{hidden}
               <label>발송 날짜<input name="day" type="date" min="{today}" value="{day}" required></label>
@@ -1309,7 +1372,7 @@ class App(BaseHTTPRequestHandler):
             <details class="participant-edit"><summary>{STAGES[stage]} 템플릿 설정</summary>
             <p>전체 참가자에게 보낼 승인 템플릿 ID를 입력하세요. {"참석 형태에 맞는 템플릿이 있으면 우선 사용하고, 그 외에는 공통 템플릿을 사용합니다." if stage == "receipt" else "공통 템플릿을 설정하면 단독·동반 모두 공통 문구를 사용합니다."} 비워서 저장하면 Railway 설정을 사용합니다.</p>
             {''.join(forms)}</details>
-            {self.reminder_schedule_panel(ready) if stage == "reminder" else ""}
+            {self.reminder_schedule_panel(ready, rows) if stage == "reminder" else ""}
             <div id="live-notice-queue" data-live><p>{summary}</p>{explanation}{bulk}</div>
             <div class="table-wrap"><table><thead><tr><th>{person_heading}</th><th>전화번호</th><th>참석 형태</th><th>발송 상태</th></tr></thead>
             <tbody id="live-notices" data-live>{''.join(records) or '<tr><td colspan="4">표시할 참가자가 없습니다.</td></tr>'}</tbody>

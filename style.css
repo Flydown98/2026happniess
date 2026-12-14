@@ -537,3 +537,10 @@ select {
 .delivery-reset { margin-top: .4rem; max-width: 21rem; white-space: normal; }
 .delivery-reset summary { color: #983d31; cursor: pointer; font-size: .85rem; }
 .delivery-reset form { padding: .7rem; background: #fff6f3; border-radius: .6rem; }
+
+.reminder-history { border: 1px solid var(--line); border-radius: .65rem; padding: .75rem; }
+.reminder-history summary { cursor: pointer; font-weight: 700; color: var(--purple); }
+.reminder-history p { font-size: .88rem; margin-top: .6rem; }
+.reminder-history ul { list-style: none; padding: 0; max-height: 25rem; overflow: auto; }
+.reminder-history li { padding-block: .55rem; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.reminder-history small { display: block; color: var(--muted); }

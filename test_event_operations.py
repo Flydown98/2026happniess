@@ -113,3 +113,35 @@ class EventOperations(unittest.TestCase):
         self.assertEqual(handler.render.call_args.args[2], 409)
         self.assertEqual(self.rows()[0]["meal_eligible"], 0)
         self.assertEqual(self.rows()[0]["phone"], "01000000001")
+
+    def test_combined_roles_import_edit_and_single_delivery(self):
+        from roster import read_roster, roster_template, STAFF_ROLES
+        with app.database() as db:
+            db.execute("UPDATE applications SET category='근로지원인' WHERE id=1")
+        workbook = load_workbook(BytesIO(roster_template()))
+        for role in reversed(STAFF_ROLES):
+            workbook.active.append(["동명이인", "010-0000-0001", role, "대상"])
+        data = BytesIO()
+        workbook.save(data)
+        entries, duplicates, _ = read_roster(data.getvalue())
+        self.assertEqual((len(entries), duplicates), (1, 2))
+        self.assertEqual(app.import_participants(entries), (0, 1))
+        self.assertEqual(app.import_participants(entries), (0, 0))
+        first, second = self.rows()
+        self.assertEqual(first["category"], " / ".join(STAFF_ROLES))
+        self.assertEqual(second["category"], "기타")
+        self.assertEqual(app.account_for(first["category"]), "activity")
+        self.service.send.return_value = ("confirmed", "demo", "4000")
+        self.assertEqual(app.queue_tickets(through_id=1), 1)
+        self.assertTrue(app.issue_next_ticket())
+        self.assertFalse(app.issue_next_ticket())
+        self.assertEqual(self.rows()[0]["ticket_account"], "activity")
+        self.service.send.assert_called_once()
+        app.record_on_site("arrive", 1)
+        app.record_on_site("meal", 1)
+        app.App.participant_edit(Mock(), "1", {"category": list(STAFF_ROLES[1:]), "meal_eligible": ["대상"]})
+        edited = self.rows()[0]
+        self.assertEqual(app.account_for(edited["category"]), "welfare")
+        self.assertEqual(edited["ticket"], first["ticket"])
+        self.assertTrue(edited["meal_at"])
+        self.assertEqual(self.rows()[0]["category"], " / ".join(STAFF_ROLES[1:]))

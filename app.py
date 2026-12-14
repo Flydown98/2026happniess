@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from roster import UNLINKED_COMPANION, CATEGORIES, MAX_UPLOAD, MEAL_OPTIONS, participant, participant_options, read_roster, roster_report, roster_template, attendance_status
+from roster import CATEGORY_OPTIONS, STAFF_GROUPS, affiliation, UNLINKED_COMPANION, CATEGORIES, MAX_UPLOAD, MEAL_OPTIONS, participant, participant_options, read_roster, roster_report, roster_template, attendance_status
 from solapi import Solapi
 
 KST = timezone(timedelta(hours=9))
@@ -115,9 +115,9 @@ def save_notice_template(account, stage, template):
 def account_for(category):
     if not separate_activity:
         return "welfare"
-    if category not in CATEGORIES:
+    if category not in CATEGORY_OPTIONS:
         return None
-    return "activity" if category == activity_category else "welfare"
+    return "activity" if activity_category in category.split(" / ") else "welfare"
 
 
 def provider_for(category, arrival=False):
@@ -125,7 +125,7 @@ def provider_for(category, arrival=False):
 
 
 def sendable_categories(arrival=False):
-    return tuple(category or "" for category in (*CATEGORIES, None) if provider_for(category, arrival))
+    return tuple(category or "" for category in (*CATEGORY_OPTIONS, None) if provider_for(category, arrival))
 
 session_key = secrets.token_bytes(32)
 SESSION_TTL = 8 * 60 * 60
@@ -284,6 +284,13 @@ def import_participants(entries, update_existing=False, *, count_duplicates=Fals
                 VALUES (?, ?, ?, ?, ?) ON CONFLICT(name, phone) DO NOTHING
             """, (name, phone, secrets.token_hex(8).upper(), category, meal_eligible)).rowcount
             inserted += inserted_row
+            if not inserted_row and phone and category in STAFF_GROUPS:
+                previous = db.execute("SELECT category FROM applications WHERE name=? AND phone=?", (name, phone)).fetchone()[0]
+                if previous in STAFF_GROUPS:
+                    category = affiliation(previous + "/" + category)
+                    if category != previous:
+                        db.execute("UPDATE applications SET category=? WHERE name=? AND phone=?", (category, name, phone))
+                        changed.add((name, phone))
             if not inserted_row and update_existing:
                 modified = db.execute("""
                     UPDATE applications SET category = ?, meal_eligible = ?
@@ -515,7 +522,7 @@ def issue_next_ticket(arrival=False):
             UPDATE applications
             SET {prefix}status = 'sending', {prefix}reference = NULL, {prefix}code = NULL, {attempt}
                 confirmation_token = COALESCE(confirmation_token, ?),
-                {account_column} = CASE WHEN ? AND category = ? THEN 'activity' ELSE 'welfare' END
+                {account_column} = CASE WHEN ? AND instr(category, ?) > 0 THEN 'activity' ELSE 'welfare' END
             WHERE id = (
                 SELECT id FROM applications
                 WHERE {prefix}status = 'queued' AND canceled_at IS NULL AND phone != '' AND COALESCE(category, '') IN ({placeholders})
@@ -677,7 +684,7 @@ def process_due_reminder():
         expires = int((scheduled.replace(hour=0, minute=0, second=0) + timedelta(days=1)).timestamp())
         if now < expires:
             rows = [r for r in notice_rows(db, "reminder") if not r["delivery"] and not notice_problem(r, "reminder")
-                    and (schedule["scope"] == "all" or r["category"] == activity_category)]
+                    and (schedule["scope"] == "all" or activity_category in (r["category"] or "").split(" / "))]
             enqueue_notices(db, "reminder", rows, expires)
         db.execute("UPDATE reminder_schedule SET state=?,queued=?,version=? WHERE id=1",
                    ("processed" if now < expires else "expired", len(rows), secrets.token_hex(12)))
@@ -886,8 +893,9 @@ def kst(value):
 
 
 def participant_option_fields(category="", meal=""):
-    category_options = '<option value="">구분 선택</option>' + "".join(
-        f'<option value="{value}"{" selected" if value == category else ""}>{value}</option>'
+    selected = category.split(" / ")
+    category_options = "".join(
+        f'<label><input type="checkbox" name="category" value="{value}"{" checked" if value in selected else ""}>{value}</label>'
         for value in CATEGORIES
     )
     meal_options = '<option value="">대상 여부 선택</option>' + "".join(
@@ -895,8 +903,8 @@ def participant_option_fields(category="", meal=""):
         for value in MEAL_OPTIONS
     )
     return f"""<div class="fields">
-      <div class="select-field"><label for="participant-category">구분</label>
-        <select id="participant-category" name="category" required>{category_options}</select></div>
+      <fieldset class="affiliations"><legend>소속 구분</legend>{category_options}
+        <small>지원사·지원인 세 소속은 중복 선택 가능합니다.</small></fieldset>
       <div class="select-field"><label for="participant-meal">도시락 수령 대상</label>
         <select id="participant-meal" name="meal_eligible" required>{meal_options}</select></div>
     </div>"""
@@ -1431,7 +1439,7 @@ class App(BaseHTTPRequestHandler):
           <form action="/admin/import" method="post" enctype="multipart/form-data" class="application">
             <input type="hidden" name="csrf" value="{csrf}">
             <div class="panel-heading"><h3>엑셀 명단 등록</h3><a href="/admin/template.xlsx">등록용 빈 양식 ↓</a></div>
-            <p>모든 구분에서 단독 또는 동반을 선택할 수 있습니다. 번호가 없는 참가자와 동반 이용인은 전화번호 칸을 비워 주세요. 명단에는 등록되고 알림톡 발송에서는 제외됩니다. F·G열에 이용인 이름과 휴대전화 번호를 입력하면 연결됩니다. 새 이용인은 H열에 도시락 대상 여부를 선택하면 별도 참가자로 함께 등록됩니다.</p>
+            <p>C열에서 소속 조합을 선택하거나, 이름과 전화번호가 같은 여러 행에 지원사·지원인 소속을 각각 적으면 한 명으로 합쳐집니다. 번호가 없는 참가자와 동반 이용인은 전화번호 칸을 비워 주세요. 명단에는 등록되고 알림톡 발송에서는 제외됩니다. F·G열에 이용인 이름과 휴대전화 번호를 입력하면 연결됩니다. 새 이용인은 H열에 도시락 대상 여부를 선택하면 별도 참가자로 함께 등록됩니다.</p>
             <label>명단 파일 <input type="file" name="roster" accept=".xlsx" required></label>
             <label class="check"><input type="checkbox" name="update_existing" value="yes"> 기존 참가자의 구분·도시락·입력한 동반 정보 업데이트</label>
             <button>엑셀 명단 등록</button>
@@ -1565,7 +1573,7 @@ class App(BaseHTTPRequestHandler):
         category = person["category"] or ""
         meal = "대상" if person["meal_eligible"] else "미대상"
         if form is not None:
-            category = form.get("category", [""])[0]
+            category = " / ".join(form.get("category", []))
             meal = form.get("meal_eligible", [""])[0]
             phone = form.get("phone", [phone])[0]
             selected = form.get("companion", [""])[0]
@@ -1824,6 +1832,7 @@ class App(BaseHTTPRequestHandler):
                     "meal": "도시락 수령을 확인했습니다.",
                     "cancel-meal": "도시락 수령 확인을 취소했습니다.",
                     "deleted": "명단에서 참가자를 영구 삭제했습니다.",
+                    "affiliation-added": "기존 참가자에게 소속을 추가했습니다. 도시락과 접수 기록은 유지됩니다.",
                     "participant-updated": "참가자 정보를 저장했습니다.",
                     "state-changed": "상태가 이미 바뀌었거나 이전 단계가 완료되지 않았습니다.",
                 }.get(query.get("event", [""])[0], "")
@@ -1955,7 +1964,7 @@ class App(BaseHTTPRequestHandler):
     def urlencoded_form(self):
         if self.headers.get_content_type() != "application/x-www-form-urlencoded":
             raise ValueError
-        return parse_qs(self.form_body(4096).decode(), max_num_fields=8,
+        return parse_qs(self.form_body(4096).decode(), max_num_fields=12,
                         keep_blank_values=urlsplit(self.path).path == "/admin/participants/edit")
 
     def do_POST(self):
@@ -1995,13 +2004,16 @@ class App(BaseHTTPRequestHandler):
         elif path == "/admin/participants":
             try:
                 identity = participant(form.get("name", [""])[0], form.get("phone", [""])[0], phone_optional=True)
-                options = participant_options(form.get("category", [""])[0], form.get("meal_eligible", [""])[0])
+                options = participant_options(" / ".join(form.get("category", [])), form.get("meal_eligible", [""])[0])
                 entry = (*identity, *options)
             except ValueError as error:
                 self.show_admin(str(error), 400)
                 return
-            if insert_participants([entry]):
+            inserted, updated = import_participants([entry])
+            if inserted:
                 self.admin_redirect(registered=1)
+            elif updated:
+                self.admin_redirect(event="affiliation-added")
             else:
                 self.show_admin("같은 이름과 휴대전화 번호로 이미 등록된 참가자입니다.", 409)
         elif action == "test-alimtalk":

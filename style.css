@@ -516,3 +516,9 @@ select {
 .controller-show .confirm-winner {font-size:clamp(1rem,2vw,1.6rem);}
 .projection-tools label,#stage-network {color:#115b4d;}
 @media(prefers-reduced-motion:reduce){.fast-strip {filter:none;}}
+
+.affiliations { min-width: 0; padding: 0; margin: 0; border: 0; display: flex; flex-wrap: wrap; gap: .35rem .8rem; }
+.affiliations legend { font-weight: 700; margin-bottom: .45rem; }
+.affiliations label { display: inline-flex; align-items: center; gap: .4rem; min-height: 2.25rem; cursor: pointer; }
+.affiliations input[type=checkbox] { width: 1.1rem; height: 1.1rem; margin: 0; accent-color: #5235ad; }
+.affiliations small { flex-basis: 100%; }

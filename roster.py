@@ -1,4 +1,5 @@
 import io
+from itertools import combinations
 import re
 import unicodedata
 from zipfile import BadZipFile, ZipFile
@@ -16,6 +17,22 @@ LINK_HEADERS = (*HEADERS, "참석 형태", "동반 이용인 이름", "동반 �
 COMPANION_HEADERS = (*LINK_HEADERS, "동반 이용인 도시락 대상")
 UNLINKED_COMPANION = -1
 CATEGORIES = ("활동지원사", "맞춤형지원사", "근로지원인", "복지관 이용인", "기타")
+STAFF_ROLES = CATEGORIES[:3]
+STAFF_GROUPS = tuple(" / ".join(group) for size in (1, 2, 3) for group in combinations(STAFF_ROLES, size))
+CATEGORY_OPTIONS = STAFF_GROUPS + CATEGORIES[3:]
+
+
+def affiliation(value):
+    if not isinstance(value, str):
+        return ""
+    roles = {role.strip() for role in re.split(r"[/,·+]", value)}
+    if roles <= set(STAFF_ROLES):
+        return " / ".join(role for role in STAFF_ROLES if role in roles)
+    if value.strip() in CATEGORIES[3:]:
+        return value.strip()
+    return ""
+
+
 MEAL_OPTIONS = {"대상": True, "미대상": False}
 MAX_UPLOAD = 2 * 1024 * 1024
 MAX_ROWS = 2000
@@ -38,9 +55,11 @@ def participant(name, phone, *, phone_optional=False):
 
 
 def participant_options(category, meal):
-    category = category.strip() if isinstance(category, str) else ""
+    category = affiliation(category)
     meal = meal.strip() if isinstance(meal, str) else ""
-    if category not in CATEGORIES or meal not in MEAL_OPTIONS:
+    if not category:
+        raise ValueError("소속을 선택하세요. 활동지원사·맞춤형지원사·근로지원인은 함께 선택할 수 있습니다.")
+    if meal not in MEAL_OPTIONS:
         raise ValueError("참가자 구분과 도시락 수령 대상을 선택해 주세요.")
     return category, MEAL_OPTIONS[meal]
 
@@ -64,7 +83,7 @@ def read_roster(data):
             if not legacy and actual not in ((*HEADERS, "", "", "", ""), (*LINK_HEADERS, ""), COMPANION_HEADERS):
                 raise ValueError("엑셀 첫 행의 제목이 양식과 다릅니다. 관리자 화면에서 양식을 내려받아 주세요.")
             participants = []
-            seen = set()
+            seen = {}
             duplicates = 0
             for number, cells in enumerate(rows, 2):
                 if number > MAX_ROWS + 1:
@@ -98,9 +117,18 @@ def read_roster(data):
                 except ValueError as error:
                     raise ValueError(f"엑셀 {number}행: {error}") from None
                 if identity in seen:
+                    index = seen[identity]
+                    previous = participants[index]
+                    if identity[1] and previous[2] in STAFF_GROUPS and options[0] in STAFF_GROUPS:
+                        if previous[3] != options[1] or (previous[4:] and link and previous[4:] != link):
+                            raise ValueError(f"엑셀 {number}행: 같은 참가자의 도시락 또는 동반 정보가 다릅니다. 확인 후 다시 등록하세요.")
+                        merged = affiliation(previous[2] + "/" + options[0])
+                        participants[index] = (*identity, merged, options[1], *(previous[4:] or link))
+                    elif not identity[1] and previous[2] != options[0]:
+                        raise ValueError(f"엑셀 {number}행: 번호 없는 동명이인은 구분할 수 없습니다. 같은 분이면 한 행에 소속을 모두 선택하세요.")
                     duplicates += 1
                     continue
-                seen.add(identity)
+                seen[identity] = len(participants)
                 participants.append((*identity, *options, *link))
         finally:
             workbook.close()
@@ -119,7 +147,7 @@ def roster_template():
     sheet.column_dimensions["A"].width = 22
     sheet.column_dimensions["B"].width = 26
     sheet.column_dimensions["B"].number_format = "@"
-    sheet.column_dimensions["C"].width = 22
+    sheet.column_dimensions["C"].width = 46
     sheet.column_dimensions["D"].width = 22
     for column in "EFGH":
         sheet.column_dimensions[column].width = 24
@@ -130,8 +158,12 @@ def roster_template():
     sheet["E1"].comment = Comment(mode_help, "참가자 관리")
     for column in ("F1", "G1"):
         sheet[column].comment = Comment(link_help, "참가자 관리")
-    for column, options in (("C", CATEGORIES), ("D", MEAL_OPTIONS), ("E", ("단독", "동반")), ("H", MEAL_OPTIONS)):
+    for column, options in (("C", CATEGORY_OPTIONS), ("D", MEAL_OPTIONS), ("E", ("단독", "동반")), ("H", MEAL_OPTIONS)):
         validation = DataValidation(type="list", formula1='"' + ",".join(options) + '"', showErrorMessage=True)
+        if column == "C":
+            validation.showInputMessage = True
+            validation.promptTitle = "소속 선택"
+            validation.prompt = "여러 소속은 조합을 선택하세요. 이름과 전화번호가 같으면 여러 행의 지원사·지원인 소속을 합칩니다."
         if column == "E":
             validation.showInputMessage = True
             validation.promptTitle = "참석 형태 선택"
@@ -192,7 +224,7 @@ def roster_report(rows, now):
     summary.append(("도시락 미수령 (참여 취소 제외)", sum(
         bool(row["meal_eligible"] and not row["meal_at"] and not row["canceled_at"]) for row in rows)))
     sheet.auto_filter.ref = sheet.dimensions
-    for page, widths in ((summary, (36, 25)), (sheet, (22, 19, 20, 24, 15, 24, 16, 16, 24, 24, 23, 16, 22, 22))):
+    for page, widths in ((summary, (36, 25)), (sheet, (22, 19, 46, 24, 15, 24, 16, 16, 24, 24, 23, 16, 22, 22))):
         page.freeze_panes = "A2"
         for index, width in enumerate(widths, 1):
             page.column_dimensions[get_column_letter(index)].width = width

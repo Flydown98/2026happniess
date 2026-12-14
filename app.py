@@ -203,6 +203,9 @@ def init_database():
         if "rolling" not in {r["name"] for r in db.execute("PRAGMA table_info(raffle_sessions)")}:
             db.execute("ALTER TABLE raffle_sessions ADD COLUMN rolling INTEGER NOT NULL DEFAULT 0")
             db.execute("ALTER TABLE raffle_sessions ADD COLUMN stopped_ms INTEGER NOT NULL DEFAULT 0")
+        if "start_ms" not in {r["name"] for r in db.execute("PRAGMA table_info(raffle_sessions)")}:
+            db.execute("ALTER TABLE raffle_sessions ADD COLUMN start_ms INTEGER NOT NULL DEFAULT 0")
+            db.execute("UPDATE raffle_sessions SET rolling=0")
         db.execute("""CREATE TABLE IF NOT EXISTS demo_winners (
             round INTEGER PRIMARY KEY, person_id INTEGER NOT NULL UNIQUE, passed INTEGER NOT NULL DEFAULT 0,
             drawn_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
@@ -371,7 +374,25 @@ def raffle_candidates(db, demo):
     return {r["id"]: r["name"] for r in rows}
 
 
-def draw_winner(expected_round, demo=False, epoch=None, operation="draw"):
+# The audio track locks the name at 3850, 4500 and 5150 ms.
+RAFFLE_PICK_MS = 2650
+RAFFLE_REVEAL_MS = 5150
+RAFFLE_END_MS = 8200
+
+
+def raffle_busy(session):
+    return bool(session["rolling"] or (session["start_ms"] and
+                time.time() * 1000 < session["start_ms"] + RAFFLE_END_MS))
+
+
+def schedule_draw(demo, epoch, number, start_ms):
+    delay = max(0, (start_ms + RAFFLE_PICK_MS) / 1000 - time.time())
+    timer = threading.Timer(delay, draw_winner, args=(number, demo, epoch, "stop", start_ms))
+    timer.daemon = True
+    timer.start()
+
+
+def draw_winner(expected_round, demo=False, epoch=None, operation="draw", start_ms=None):
     mode = "demo" if demo else "live"
     table = "demo_winners" if demo else "raffle_winners"
     with database() as db:
@@ -382,12 +403,23 @@ def draw_winner(expected_round, demo=False, epoch=None, operation="draw"):
         next_round = db.execute(f"SELECT COALESCE(MAX(round), 0) + 1 FROM {table}").fetchone()[0]
         if expected_round != next_round:
             return "already-drawn"
+        if operation == "auto" and raffle_busy(session):
+            return "already-drawn"
+        if start_ms is not None and start_ms != session["start_ms"]:
+            return "already-drawn"
         if operation == "stop" and session["rolling"] != expected_round:
             return "already-drawn"
         candidates = raffle_candidates(db, demo)
         if not candidates:
-            db.execute("UPDATE raffle_sessions SET rolling=0 WHERE mode=?", (mode,))
+            db.execute("UPDATE raffle_sessions SET rolling=0,start_ms=0 WHERE mode=?", (mode,))
             return "empty"
+        if operation == "auto":
+            # Give the controller and projector a short common lead-in.
+            start = int(time.time() * 1000) + 1000
+            db.execute("UPDATE raffle_sessions SET rolling=?,start_ms=? WHERE mode=?", (expected_round, start, mode))
+            db.commit()
+            schedule_draw(demo, str(session["epoch"]), expected_round, start)
+            return "rolling"
         if operation == "start":
             db.execute("UPDATE raffle_sessions SET rolling=? WHERE mode=?", (expected_round, mode))
             return "rolling"
@@ -1471,7 +1503,8 @@ class App(BaseHTTPRequestHandler):
                 name = (row["name"] or "삭제된 참가자") if row else ""
                 suffix = (row["suffix"] or "") if row else ""
         rolling = session["rolling"]
-        payload = {"candidates": candidates, "epoch": session["epoch"], "phase": "rolling" if rolling else "winner" if row else "idle",
+        payload = {"start": session["start_ms"], "serverTime": int(time.time()*1000),
+                   "candidates": candidates, "epoch": session["epoch"], "phase": "rolling" if rolling else "winner" if row else "idle",
                    "round": rolling or (row["round"] if row else 1), "name": "" if rolling else name,
                    "suffix": "" if rolling else suffix, "passed": bool(row and row["passed"] and not rolling),
                    "elapsed": max(0, int(time.time()*1000) - session["stopped_ms"])}
@@ -1501,7 +1534,9 @@ class App(BaseHTTPRequestHandler):
         mode = "demo" if demo else "live"
         with database() as db:
             db.execute("BEGIN")
-            epoch, rolling = db.execute("SELECT epoch, rolling FROM raffle_sessions WHERE mode=?", (mode,)).fetchone()
+            session = db.execute("SELECT * FROM raffle_sessions WHERE mode=?", (mode,)).fetchone()
+            epoch, rolling = session["epoch"], session["rolling"]
+            busy = raffle_busy(session)
             candidates = raffle_candidates(db, demo)
             if demo:
                 winners = db.execute("SELECT * FROM demo_winners ORDER BY round DESC").fetchall()
@@ -1512,6 +1547,10 @@ class App(BaseHTTPRequestHandler):
         hidden = f'<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="mode" value="{mode}"><input type="hidden" name="epoch" value="{epoch}">'
         items = []
         for w in winners:
+            if (not rolling and w == winners[0] and session["start_ms"]
+                    and time.time()*1000 < session["start_ms"] + RAFFLE_REVEAL_MS):
+                items.append("<li>당첨자 공개 중…</li>")
+                continue
             if demo:
                 identity = DEMO_PLAYERS[w["person_id"]]
             else:
@@ -1530,17 +1569,20 @@ class App(BaseHTTPRequestHandler):
           <button name="operation" value="reset">{reset_label}</button></form></details>""" if winners else ""
         heading = "테스트 룰렛" if demo else "행운권 추첨"
         switch = '<a href="/admin/raffle">실제 행운권 추첨으로</a>' if demo else '<a href="/admin/raffle?mode=demo">테스트 룰렛 · 가상 5명</a>'
+        if busy:
+            reset = ""
         self.render(heading, f"""
           <div class="raffle-tools">{switch}<a href="/admin/raffle/screen?mode={mode}" target="_blank" rel="noopener">관객 전광판 열기 ↗</a></div>
+          <p>전광판에서 ‘전체화면 · 소리 켜기’를 누른 뒤 추첨을 시작하세요. 드럼롤에 맞춰 자동으로 멈춥니다.</p>
           <section class="raffle-show controller-show" data-mode="{mode}">
             {self.raffle_board(heading)}
           </section>
           <div id="live-raffle" data-live class="raffle-panel">
             <form action="/admin/raffle" method="post">{hidden}
                 <input type="hidden" name="round" value="{next_round}">
-                <button name="operation" value="{'stop' if rolling else 'start'}"{'' if candidates or rolling else ' disabled'}>
-                {'멈추고 당첨자 공개' if rolling else '추첨 시작'}</button>
-                <span>제 {next_round}회 · 대상 {len(candidates)}명</span>
+                <button name="operation" value="auto"{' disabled' if busy or not candidates else ''}>
+                {'자동 추첨 중…' if busy else '추첨 시작'}</button>
+                <span>제 {rolling or (next_round - 1 if busy else next_round)}회 · {'진행 중' if busy else f'대상 {len(candidates)}명'}</span>
             </form>
             <p role="status">{message}</p><h2>당첨 결과</h2>
             {('<ul>' + ''.join(items) + '</ul>') if items else '<p>아직 당첨자가 없습니다.</p>'}{reset}
@@ -2215,9 +2257,10 @@ class App(BaseHTTPRequestHandler):
             if self.authenticated():
                 self.respond(200, roster_template(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                              {"Content-Disposition": 'attachment; filename="participants.xlsx"'})
-        elif path in ("/style.css", "/live.js", "/raffle.js", "/night.webp", "/invitation.webp", "/venue-map.svg", "/venue-map.webp"):
+        elif path in ("/style.css", "/live.js", "/raffle.js", "/raffle-drum.mp3", "/night.webp", "/invitation.webp", "/venue-map.svg", "/venue-map.webp"):
             mime = {
                 "/style.css": "text/css; charset=utf-8",
+                "/raffle-drum.mp3": "audio/mpeg",
                 "/raffle.js": "text/javascript; charset=utf-8",
                 "/live.js": "text/javascript; charset=utf-8",
                 "/night.webp": "image/webp",
@@ -2361,14 +2404,14 @@ class App(BaseHTTPRequestHandler):
             if not re.fullmatch(r"[1-9][0-9]{0,17}", number) or not epoch.isdecimal():
                 self.respond(400)
                 return
-            if operation in ("start", "stop", "draw"):
-                result = draw_winner(int(number), demo, epoch, operation)
+            if operation in ("auto", "start"):
+                result = draw_winner(int(number), demo, epoch, "auto")
             elif operation in ("reset", "pass"):
                 table = "demo_winners" if demo else "raffle_winners"
                 with database() as db:
                     db.execute("BEGIN IMMEDIATE")
-                    current = db.execute("SELECT epoch FROM raffle_sessions WHERE mode=?", (mode,)).fetchone()[0]
-                    if epoch != str(current):
+                    current = db.execute("SELECT * FROM raffle_sessions WHERE mode=?", (mode,)).fetchone()
+                    if epoch != str(current["epoch"]) or raffle_busy(current):
                         result = "already-drawn"
                     elif operation == "pass":
                         db.execute(f"UPDATE {table} SET passed=1 WHERE round=?", (int(number),))
@@ -2380,7 +2423,7 @@ class App(BaseHTTPRequestHandler):
                         result = "already-drawn"
                     else:
                         db.execute(f"DELETE FROM {table}")
-                        db.execute("UPDATE raffle_sessions SET epoch=epoch+1,rolling=0,stopped_ms=0 WHERE mode=?", (mode,))
+                        db.execute("UPDATE raffle_sessions SET epoch=epoch+1,rolling=0,stopped_ms=0,start_ms=0 WHERE mode=?", (mode,))
                         result, number = "reset", ""
             else:
                 self.respond(400)
@@ -2469,6 +2512,8 @@ def main():
     os.umask(0o077)
     init_database()
     with database() as db:
+        for row in db.execute("SELECT * FROM raffle_sessions WHERE rolling>0 AND start_ms>0"):
+            schedule_draw(row["mode"] == "demo", str(row["epoch"]), row["rolling"], row["start_ms"])
         for row in db.execute("SELECT * FROM notice_templates"):
             apply_notice_template(row["account"], row["stage"], row["template"])
     stop = threading.Event()

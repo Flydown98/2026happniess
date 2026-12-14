@@ -49,3 +49,28 @@ class RaffleTest(TestCase):
             app.record_on_site("arrive", 1)
             self.assertEqual(app.draw_winner(2, operation="start"), "rolling")
             self.assertEqual(displayed(), ["참석자"])
+
+    def test_auto_draw_once_on_current_pool_and_lock_until_fanfare_ends(self):
+        with TemporaryDirectory() as folder, patch.object(app, "DB", Path(folder) / "db"), \
+                patch.object(app.time, "time", return_value=100) as clock, \
+                patch.object(app, "schedule_draw") as schedule:
+            app.init_database()
+            app.insert_participants([("가", "01000000001", "기타", True), ("나", "01000000002", "기타", True)])
+            app.record_on_site("arrive", 1)
+            self.assertEqual(app.draw_winner(1, operation="auto"), "rolling")
+            self.assertEqual(app.draw_winner(1, operation="auto"), "already-drawn")
+            schedule.assert_called_once()
+            demo, epoch, number, start = schedule.call_args.args
+            self.assertEqual(start, 101000)
+            app.record_on_site("arrive", 2)
+            app.record_on_site("cancel-arrival", 1)
+            clock.return_value = (start + app.RAFFLE_PICK_MS) / 1000
+            self.assertEqual(app.draw_winner(number, demo, epoch, "stop", start), "drawn")
+            self.assertEqual(app.draw_winner(number, demo, epoch, "stop", start), "already-drawn")
+            with app.database() as db:
+                self.assertEqual([r[0] for r in db.execute("SELECT person_id FROM raffle_winners")], [2])
+            app.record_on_site("arrive", 1)
+            clock.return_value = (start + 6000) / 1000
+            self.assertEqual(app.draw_winner(2, operation="auto"), "already-drawn")
+            clock.return_value = (start + app.RAFFLE_END_MS) / 1000
+            self.assertEqual(app.draw_winner(2, operation="auto"), "rolling")

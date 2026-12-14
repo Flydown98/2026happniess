@@ -1,7 +1,7 @@
 const body = document.body;
 let revision = body.dataset.revision;
 const monitor = document.getElementById("checkin-monitor");
-const delay = monitor ? 1000 : 3500;
+const delay = monitor || document.getElementById("live-raffle") ? 1000 : 3500;
 const note = document.getElementById("connection-note");
 function showConnection(message) {
     if (monitor) document.getElementById("monitor-network").textContent = message;

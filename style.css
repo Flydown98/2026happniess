@@ -483,8 +483,8 @@ select {
 .controller-show .show-result {font-size:1.2rem;}
 @media(prefers-reduced-motion:reduce){.letter-strip,.settled {animation:none;}}
 
-.landing-letter {display:block; animation:letter-brake .48s cubic-bezier(.18,.75,.18,1) both;}
-@keyframes letter-brake { from {transform:translateY(85%);} 72% {transform:translateY(-6%);} to {transform:translateY(0);} }
+.landing-letter {display:block; animation:letter-brake .28s cubic-bezier(.18,.75,.18,1) both;}
+@keyframes letter-brake { from {transform:scale(1.09);} 58% {transform:scale(.97);} to {transform:translateY(0);} }
 @media(prefers-reduced-motion:reduce){.landing-letter {animation:none;}}
 
 /* Auditorium projection and its operator preview share one invitation design. */
@@ -593,3 +593,12 @@ select {
   .monitor-summary { padding: 1rem; }
 }
 #monitor-network:not(:empty) { background: #ffe7de; color: #82270a; padding: 1rem; font-weight: 700; }
+
+@media (prefers-reduced-motion:no-preference) {
+  .raffle-show.fanfare .winner-line { animation: winner-glow 1.95s ease-out .17s; }
+  @keyframes winner-glow {
+    0%, 100% { transform:scale(1); filter:drop-shadow(0 0 0 transparent); }
+    12%, 48% { transform:scale(1.045); filter:drop-shadow(0 0 .16em #f0bd52ae); }
+    32% { transform:scale(1.015); }
+  }
+}

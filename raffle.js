@@ -8,19 +8,59 @@ let activeNames = [];
 const suffix = stage.querySelector(".phone-suffix");
 let lastKey = "";
 let generation = 0;
-let sound;
-function chime(hz) {
-    if (sound?.state !== "running") return;
-    const oscillator = sound.createOscillator(), gain = sound.createGain();
-    oscillator.frequency.value = hz;
-    gain.gain.setValueAtTime(.09, sound.currentTime);
-    gain.gain.exponentialRampToValueAtTime(.001, sound.currentTime + .38);
-    oscillator.connect(gain).connect(sound.destination);
-    oscillator.start(); oscillator.stop(sound.currentTime + .4);
+const music = document.getElementById("raffle-audio");
+const fullscreen = document.getElementById("fullscreen");
+const notice = document.getElementById("stage-network");
+const beats = [3850, 4500, 5150];
+const drumHits = [];
+for (let at = .05; at < 3.69; at += .115 - .019 * at) drumHits.push(at * 1000);
+let sound, clip, source, audioStart, timeline, audioError = "";
+
+function playScore() {
+    if (!timeline || !clip || sound.state !== "running" || source) return;
+    const elapsed = (performance.now() - timeline.origin) / 1000;
+    if (elapsed >= clip.duration) return;
+    source = sound.createBufferSource();
+    source.buffer = clip;
+    source.connect(sound.destination);
+    audioStart = sound.currentTime - elapsed;
+    source.start(Math.max(audioStart, sound.currentTime), Math.max(0, elapsed));
+    music.volume = .07;
+    source.onended = () => { music.volume = .35; };
+}
+
+function clock() {
+    if (source && sound.state === "running") {
+        const stamp = sound.getOutputTimestamp?.();
+        const seconds = stamp?.performanceTime > 0
+            ? stamp.contextTime + (performance.now() - stamp.performanceTime) / 1000
+            : sound.currentTime;
+        return (seconds - audioStart) * 1000;
+    }
+    return timeline ? performance.now() - timeline.origin : Infinity;
+}
+
+function align(state, latency) {
+    const id = state.start ? [state.epoch, state.round, state.start].join("/") : "";
+    if ((timeline?.id || "") === id) return;
+    if (source) {
+        source.onended = null;
+        source.stop();
+        source = null;
+        music.volume = .35;
+    }
+    activeNames = [];
+    timeline = id ? {id, origin: performance.now() + state.start - state.serverTime - latency} : null;
+    playScore();
+}
+
+function stopBeat(index, width) {
+    // Always finish on the third bell; group adjacent letters in longer names.
+    return beats[width < 3 ? 3 - width + index : Math.floor(index * 3 / width)];
 }
 
 function display(state) {
-    const key = JSON.stringify([state.epoch, state.round, state.phase, state.name, state.passed, state.suffix, state.candidates]);
+    const key = JSON.stringify([state.epoch, state.round, state.start, state.phase, state.name, state.passed, state.suffix, state.candidates]);
     if (lastKey === key) return;
     lastKey = key;
     const run = ++generation;
@@ -30,7 +70,9 @@ function display(state) {
     const letters = Array.from(winning ? state.name : "행운권");
     if (rolling) activeNames = state.candidates.map(name => Array.from(name));
     if (!rolling && !winning) activeNames = [];
-    const words = activeNames.length ? activeNames : [letters];
+    // Never use the winner as the spinning strip after a reload or a slow poll.
+    const symbols = ["✦", "◆", "★"];
+    const words = activeNames.length ? activeNames : symbols;
     const width = rolling ? Math.max(1, ...words.map(word => word.length)) : letters.length;
     const columns = Math.min(width, 10);
     stage.style.setProperty("--columns", columns);
@@ -38,6 +80,7 @@ function display(state) {
     roundLabel.textContent = roundLabel.dataset.heading + " · 제 " + state.round + "회";
     caption.textContent = rolling ? "추첨 중" : winning ? "당첨자 공개 중" : "추첨을 기다려 주세요";
     suffix.textContent = "";
+    stage.classList.remove("fanfare");
     stage.dataset.phase = state.phase;
     reels.replaceChildren();
     if (rolling && !activeNames.length) {
@@ -54,34 +97,43 @@ function display(state) {
         reels.append(cell);
         return {cell, strip, landed: false};
     });
-    const started = performance.now();
+    let lastHit = -1;
     let lastStep = -1;
-    function animate(now) {
+    function animate() {
         if (run !== generation) return;
-        const elapsed = now - started;
-        const stepTime = reduce.matches ? 750 : 48;
-        const position = elapsed / stepTime;
-        const step = Math.floor(position);
+        const elapsed = clock();
+        const progress = Number.isFinite(elapsed) ? Math.max(0, elapsed) : 0;
+        if (!reduce.matches && progress < beats[0]) {
+            while (lastHit + 1 < drumHits.length && drumHits[lastHit + 1] <= progress) lastHit++;
+            const pulse = lastHit < 0 ? 0 : Math.exp(-(progress - drumHits[lastHit]) / 36);
+            reels.style.transform = "scale(" + (1 + .018 * pulse) + ")";
+        } else reels.style.transform = "";
+        const position = reduce.matches ? progress / 750 :
+            progress / 58 + Math.min(progress, 3700) ** 2 / 720000;
+
+        const step = elapsed < 0 ? -2 : Math.floor(position);
         let spinning = false;
         for (const [index, reel] of cells.entries()) {
             if (reel.landed) continue;
-            const stopAt = 850 + index * Math.min(650, 2700 / width);
-            if ((!rolling && !winning) || (winning && (reduce.matches || state.elapsed + elapsed >= stopAt))) {
+            const stopAt = stopBeat(index, width);
+            if ((!rolling && !winning) || (winning && elapsed >= stopAt)) {
                 const glyph = document.createElement("span");
                 glyph.textContent = letters[index];
-                if (winning && state.elapsed < stopAt && !reduce.matches) {
+                if (winning && elapsed - stopAt < 100 && !reduce.matches) {
                     glyph.className = "landing-letter";
-                    chime(520 + index % 6 * 95);
+                    reel.cell.classList.add("settled");
                 }
                 reel.cell.replaceChildren(glyph);
-                reel.cell.classList.add("settled");
                 reel.landed = true;
             } else {
                 spinning = true;
                 if (step !== lastStep) {
-                    const current = (state.round + step) % words.length;
-                    reel.strip.children[0].textContent = words[current][index] || " ";
-                    reel.strip.children[1].textContent = words[(current + 1) % words.length][index] || " ";
+                    for (let slot = 0; slot < 2; slot++) {
+                        const cursor = state.round + Math.max(step, 0) + slot;
+                        const letter = words[cursor % words.length][index];
+                        const mask = elapsed < 0 || !activeNames.length || (winning && letter === letters[index]);
+                        reel.strip.children[slot].textContent = mask ? symbols[(cursor + index) % 3] : letter || " ";
+                    }
                 }
                 if (!reduce.matches) reel.strip.style.transform = "translateY(-" + ((position - step) * 50) + "%)";
             }
@@ -92,27 +144,29 @@ function display(state) {
             suffix.textContent = state.suffix ? "(" + state.suffix + ")" : "";
             caption.textContent = (state.passed ? "부재 패스 · " : "당첨 · ") + state.name + " " + suffix.textContent;
             stage.dataset.phase = state.passed ? "passed" : "revealed";
+            if (!state.passed && elapsed - beats[2] < 120) stage.classList.add("fanfare");
             if (state.passed) roundLabel.textContent += " · 부재 패스";
         }
     }
-    animate(started);
+    animate();
 }
 async function sync() {
-    const notice = document.getElementById("stage-network");
+    const sent = performance.now();
     try {
         const response = await fetch("/admin/raffle/state?mode=" + stage.dataset.mode, {
             cache: "no-store", signal: AbortSignal.timeout(6500)
         });
         if (!response.ok || response.redirected) throw Error();
-        display(await response.json());
-        if (notice) notice.textContent = "";
+        const state = await response.json();
+        align(state, (performance.now() - sent) / 2);
+        display(state);
+        if (notice) notice.textContent = audioError;
     } catch {
         if (notice) notice.textContent = "연결 확인 중 · 로그인 상태를 확인해 주세요";
-    } finally { setTimeout(sync, 550); }
+    } finally { setTimeout(sync, stage.dataset.phase === "rolling" ? 180 : 420); }
 }
 sync();
 
-const music = document.getElementById("raffle-audio");
 let track;
 document.getElementById("raffle-track")?.addEventListener("change", event => {
     if (track) URL.revokeObjectURL(track);
@@ -121,10 +175,24 @@ document.getElementById("raffle-track")?.addEventListener("change", event => {
         track = URL.createObjectURL(file); music.src = track; music.volume = .35;
     }
 });
-document.getElementById("fullscreen")?.addEventListener("click", async () => {
+fullscreen?.addEventListener("click", async () => {
     const request = document.documentElement.requestFullscreen?.();
     if (request) request.catch(() => {});
     if (track) music.play().catch(() => {});
-    const Audio = window.AudioContext || window.webkitAudioContext;
-    if (Audio) { sound ||= new Audio(); await sound.resume(); }
+    try {
+        const Audio = window.AudioContext || window.webkitAudioContext;
+        sound ||= new Audio();
+        await sound.resume();
+        if (!clip) {
+            const response = await fetch("/raffle-drum.mp3");
+            if (!response.ok) throw Error();
+            clip = await sound.decodeAudioData(await response.arrayBuffer());
+        }
+        audioError = "";
+        fullscreen.textContent = "전체화면 · 소리 켜짐";
+        playScore();
+    } catch {
+        audioError = "효과음 준비 실패 · 전체화면을 나간 뒤 소리를 다시 켜 주세요.";
+        notice.textContent = audioError;
+    }
 });

@@ -231,6 +231,17 @@ def init_database():
             UPDATE applications SET ticket_attempt_at = unixepoch()
             WHERE ticket_attempt_at IS NULL AND status IN ('sending', 'pending', 'unknown')
         """)
+        db.execute("""CREATE TABLE IF NOT EXISTS checkin_events (
+            seq INTEGER PRIMARY KEY AUTOINCREMENT, person_id INTEGER NOT NULL,
+            action TEXT NOT NULL, source TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+        db.execute("CREATE INDEX IF NOT EXISTS checkin_person ON checkin_events(person_id)")
+        db.execute("""CREATE TRIGGER IF NOT EXISTS remove_checkin_events AFTER DELETE ON applications
+            BEGIN DELETE FROM checkin_events WHERE person_id=OLD.id; END""")
+        db.execute("""INSERT INTO checkin_events(person_id,action,source,created_at)
+            SELECT id,'arrive','기존 기록',arrived_at FROM applications a
+            WHERE arrived_at IS NOT NULL AND canceled_at IS NULL
+            AND NOT EXISTS (SELECT 1 FROM checkin_events WHERE person_id=a.id)
+            ORDER BY arrived_at,id""")
         db.execute("""CREATE TABLE IF NOT EXISTS notices (
             person_id INTEGER NOT NULL, stage TEXT NOT NULL, companion_id INTEGER NOT NULL,
             account TEXT NOT NULL, status TEXT NOT NULL, reference TEXT, code TEXT,
@@ -932,7 +943,11 @@ def staff_prompt(path, person, proof_key, guest_id=""):
         </form></div>"""
 
 
-def record_on_site(action, application_id, *, companion_ticket=None, expected=None):
+CHECKIN_LABELS = {"arrive": "접수 완료", "cancel-arrival": "참여 확인 취소",
+                  "withdraw": "참여 취소", "restore-participation": "참여 복원"}
+
+
+def record_on_site(action, application_id, *, companion_ticket=None, expected=None, source="관리자"):
     with database() as db:
         if companion_ticket or action in ("arrive", "send-arrival"):
             db.execute("BEGIN IMMEDIATE")
@@ -996,6 +1011,9 @@ def record_on_site(action, application_id, *, companion_ticket=None, expected=No
                 UPDATE applications SET arrival_status = 'queued'
                 WHERE id = ? AND canceled_at IS NULL AND arrived_at IS NOT NULL AND arrival_status IN ('new', 'failed')
             """, (application_id,)).rowcount
+        if changed and action in CHECKIN_LABELS:
+            db.execute("INSERT INTO checkin_events(person_id,action,source) VALUES(?,?,?)",
+                       (application_id, action, source))
     if changed and action in ("arrive", "send-arrival"):
         send_ready.set()
     return bool(changed)
@@ -1057,7 +1075,8 @@ class App(BaseHTTPRequestHandler):
             in_messages = urlsplit(self.path).path in ("/admin/messages", "/admin/test-alimtalk", "/admin/send-all")
             in_raffle = urlsplit(self.path).path == "/admin/raffle"
             raffle_current = ' aria-current="page"' if in_raffle else ''
-            roster_current = '' if in_messages or in_raffle else ' aria-current="page"'
+            in_checkins = urlsplit(self.path).path == "/admin/checkins"
+            roster_current = '' if in_messages or in_raffle or in_checkins else ' aria-current="page"'
             messages_current = ' aria-current="page"' if in_messages else ''
             frame = f"""
                 <header class="topbar"><div class="topbar-inner">
@@ -1069,6 +1088,7 @@ class App(BaseHTTPRequestHandler):
                 </div></header><main class="dashboard-main">
                   <nav class="admin-tabs" aria-label="관리 메뉴">
                     <a href="/admin"{roster_current}>참가자 명단</a>
+                    <a href="/admin/checkins" target="_blank" rel="noopener"{" aria-current='page'" if in_checkins else ""}>실시간 접수 현황 ↗</a>
                     <a href="/admin/messages"{messages_current}>알림톡 발송</a>
                     <a href="/admin/raffle"{raffle_current}>행운권 추첨</a>
                   </nav>
@@ -1098,7 +1118,7 @@ class App(BaseHTTPRequestHandler):
                   </section>
                   <section class="login-panel"><h1>{title}</h1>{content}</section>
                 </main>"""
-        live = status == 200 and ((layout == "ticket" and self.command == "GET") or urlsplit(self.path).path in ("/admin", "/admin/messages", "/admin/raffle"))
+        live = status == 200 and ((layout == "ticket" and self.command == "GET") or urlsplit(self.path).path in ("/admin", "/admin/messages", "/admin/raffle", "/admin/checkins"))
         revision = '"' + hashlib.sha256(frame.encode()).hexdigest()[:24] + '"' if live else ""
         if live and self.command == "GET" and self.headers.get("If-None-Match") == revision:
             self.respond(304, headers={"ETag": revision})
@@ -1392,6 +1412,41 @@ class App(BaseHTTPRequestHandler):
             <div class="table-wrap"><table><thead><tr><th>{person_heading}</th><th>전화번호</th><th>참석 형태</th><th>발송 상태</th></tr></thead>
             <tbody id="live-notices" data-live>{''.join(records) or '<tr><td colspan="4">표시할 참가자가 없습니다.</td></tr>'}</tbody>
             </table></div>""", layout="dashboard")
+
+    def show_checkins(self):
+        with database() as db:
+            db.execute("BEGIN")
+            total, arrived = db.execute("""SELECT count(*),count(arrived_at)
+                FROM applications WHERE canceled_at IS NULL""").fetchone()
+            rows = db.execute("""SELECT e.*,a.name,substr(a.phone,-4) AS suffix
+                FROM checkin_events e JOIN applications a ON a.id=e.person_id
+                ORDER BY e.seq DESC LIMIT 50""").fetchall()
+        items = []
+        for row in rows:
+            when = datetime.fromisoformat(row["created_at"]).replace(tzinfo=timezone.utc).astimezone(KST)
+            suffix = f"({escape(row['suffix'])})" if row["suffix"] else "번호 없음"
+            items.append(f"""<li data-seq="{row['seq']}" data-action="{row['action']}">
+              <time>{when:%m.%d} <b>{when:%H:%M:%S}</b></time>
+              <span><strong>{escape(row['name'])}</strong> {suffix}</span>
+              <small>{escape(row['source'])}</small><em>{CHECKIN_LABELS[row['action']]}</em></li>""")
+        self.render("실시간 접수 현황", f"""
+            <section id="checkin-monitor">
+              <div class="monitor-controls">
+                <button id="checkin-sound" aria-pressed="false">🔔 소리 켜기</button>
+                <label class="check"><input id="checkin-speech" type="checkbox">이름 음성 안내</label>
+                <button class="button-quiet" id="checkin-preview">미리 듣기</button>
+                <button class="button-quiet" id="checkin-fullscreen">전체화면</button>
+              </div>
+              <p id="sound-note" role="status">소리 켜기를 누르면 새 접수마다 띵동 소리가 납니다. 이 창을 화면에 띄워 두세요.</p>
+              <p id="monitor-network" role="alert"></p>
+              <div id="checkin-feed" data-live>
+                <div class="monitor-summary"><strong>접수 완료 {arrived}명</strong>
+                <span>미접수 {total-arrived}명 · 전체 {total}명</span></div>
+                <h2>최근 접수 기록 <small>최신 50건 · 한국시간</small></h2>
+                <ol aria-live="polite" aria-relevant="additions">{''.join(items)}</ol>
+                {"" if items else "<p>첫 접수를 기다리고 있습니다.</p>"}
+              </div>
+            </section>""", layout="dashboard")
 
     def raffle_state(self, demo):
         mode = "demo" if demo else "live"
@@ -2014,7 +2069,8 @@ class App(BaseHTTPRequestHandler):
             if step == "arrive" and needs_staff_confirmation(now) and not row["arrived_at"]:
                 self.render("참여 확인 전 안내", staff_prompt(path, row, proof_key, guest_id), layout="ticket")
                 return
-            record_on_site("meal" if step == "meal" else "arrive", row["id"], companion_ticket=token if guest_id else None)
+            record_on_site("meal" if step == "meal" else "arrive", row["id"], companion_ticket=token if guest_id else None,
+                           source="동반 참가권" if guest_id else "참가권")
         self.respond(303, headers={"Location": path + "#personal-ticket"})
 
     def on_site_action(self, action, form):
@@ -2087,6 +2143,9 @@ class App(BaseHTTPRequestHandler):
                 }.get(query.get("event", [""])[0], "")
                 self.show_admin(notice, search=query.get("q", [""])[0][:80].strip().casefold(),
                                 attendance=query.get("attendance", [""])[0])
+        elif path == "/admin/checkins":
+            if self.authenticated():
+                self.show_checkins()
         elif path in ("/admin/raffle/screen", "/admin/raffle/state"):
             if self.authenticated():
                 demo = parse_qs(parsed.query).get("mode") == ["demo"]

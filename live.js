@@ -1,10 +1,12 @@
 const body = document.body;
 let revision = body.dataset.revision;
-const delay = 3500;
+const monitor = document.getElementById("checkin-monitor");
+const delay = monitor ? 1000 : 3500;
 const note = document.getElementById("connection-note");
 function showConnection(message) {
+    if (monitor) document.getElementById("monitor-network").textContent = message;
     note.textContent = message;
-    note.hidden = !message;
+    note.hidden = !!monitor || !message;
 }
 
 async function refresh() {
@@ -52,6 +54,7 @@ async function refresh() {
                 picker.elements.confirm.checked = false;
             }
             current.replaceWith(next);
+            if (next.id === "checkin-feed") announceCheckins(next);
             if (next.id === "live-recipients") updateRecipients();
             if (summaryId) document.getElementById(summaryId)?.querySelector("summary")?.focus({ preventScroll: true });
             if (link) {
@@ -113,3 +116,131 @@ document.addEventListener("click", event => {
     event.preventDefault();
     cancel.closest("dialog").close();
 });
+
+let announceCheckins;
+if (monitor) {
+    const toggle = document.getElementById("checkin-sound");
+    const speech = document.getElementById("checkin-speech");
+    const preview = document.getElementById("checkin-preview");
+    const message = document.getElementById("sound-note");
+    const fullscreen = document.getElementById("checkin-fullscreen");
+    const synth = window.speechSynthesis;
+    let voice, audio, enabled = false, busy = false;
+    let latest = Number(monitor.querySelector("[data-seq]")?.dataset.seq || 0);
+    const queue = [];
+
+    function describe() {
+        const status = enabled ? "새 접수마다 띵동 소리가 납니다." : "소리가 꺼져 있습니다.";
+        const mode = !voice ? "기기에 설치된 한국어 음성을 찾지 못해 효과음만 지원합니다." :
+            speech.checked ? "참가자 이름이 스피커로 안내됩니다." : "이름 안내를 선택하면 소리로도 이름을 확인할 수 있습니다.";
+        message.textContent = status + " " + mode + " 이 창을 화면에 띄워 두세요.";
+    }
+    function loadVoices() {
+        voice = synth?.getVoices().find(v => v.localService && /^ko($|[-_])/i.test(v.lang));
+        speech.disabled = !voice;
+        if (!voice) speech.checked = false;
+        describe();
+    }
+    synth?.addEventListener("voiceschanged", loadVoices);
+    loadVoices();
+    speech.addEventListener("change", () => {
+        if (speech.checked && !enabled) activate(false);
+        if (!speech.checked) synth?.cancel();
+        describe();
+    });
+
+    function dingDong() {
+        for (const [pitch, offset] of [[784, 0], [523.25, .22]]) {
+            const start = audio.currentTime + offset;
+            const tone = audio.createOscillator();
+            const volume = audio.createGain();
+            tone.frequency.value = pitch;
+            volume.gain.setValueAtTime(0, start);
+            volume.gain.linearRampToValueAtTime(.19, start + .012);
+            volume.gain.exponentialRampToValueAtTime(.0001, start + .65);
+            tone.connect(volume).connect(audio.destination);
+            tone.start(start);
+            tone.stop(start + .7);
+        }
+    }
+    function say(name) {
+        return new Promise(resolve => {
+            const line = new SpeechSynthesisUtterance(name + " 님, 접수가 완료되었습니다.");
+            line.lang = "ko-KR";
+            line.voice = voice;
+            const timeout = setTimeout(() => { synth.cancel(); resolve(); }, 9000);
+            line.onend = line.onerror = event => {
+                clearTimeout(timeout);
+                if (event.type === "error" && speech.checked && enabled) {
+                    message.textContent = "음성 재생 실패 · 미리 듣기로 기기 음성을 확인해 주세요.";
+                }
+                resolve();
+            };
+            synth.speak(line);
+        });
+    }
+    async function playQueue() {
+        if (busy) return;
+        busy = true;
+        try {
+            while (queue.length) {
+                const item = queue.shift();
+                if (!item.preview && !enabled) continue;
+                if (audio.state !== "running") await audio.resume();
+                dingDong();
+                await new Promise(done => setTimeout(done, 560));
+                if (voice && speech.checked && (enabled || item.preview)) await say(item.name);
+            }
+        } catch {
+            message.textContent = "소리가 재생되지 않습니다. 기기에서 미리 듣기를 눌러 확인하세요.";
+        } finally { busy = false; }
+    }
+    async function activate(test) {
+        try {
+            const Audio = window.AudioContext || window.webkitAudioContext;
+            audio ||= new Audio();
+            await audio.resume();
+            if (!test) {
+                enabled = true;
+                toggle.textContent = "🔔 소리 끄기";
+                toggle.setAttribute("aria-pressed", "true");
+            }
+            describe();
+            if (test) queue.push({name: "홍길동", preview: true});
+            else dingDong();
+            playQueue();
+        } catch {
+            message.textContent = "이 브라우저에서 소리를 켤 수 없습니다. 기기 설정을 확인해 주세요.";
+        }
+    }
+    toggle.addEventListener("click", () => {
+        if (!enabled) return activate(false);
+        enabled = false;
+        speech.checked = false;
+        queue.length = 0;
+        synth?.cancel();
+        toggle.textContent = "🔔 소리 켜기";
+        toggle.setAttribute("aria-pressed", "false");
+        describe();
+    });
+    preview.addEventListener("click", () => activate(true));
+    announceCheckins = feed => {
+        for (const entry of [...feed.querySelectorAll("[data-seq]")].reverse()) {
+            const seq = Number(entry.dataset.seq);
+            if (seq <= latest) continue;
+            latest = seq;
+            if (enabled && entry.dataset.action === "arrive") {
+                queue.push({name: entry.querySelector("strong").textContent});
+            }
+        }
+        playQueue();
+    };
+    fullscreen.hidden = !document.fullscreenEnabled;
+    fullscreen.addEventListener("click", async () => {
+        if (document.fullscreenElement) await document.exitFullscreen();
+        else await monitor.requestFullscreen();
+    });
+    document.addEventListener("fullscreenchange", () => {
+        fullscreen.textContent = document.fullscreenElement ? "전체화면 종료" : "전체화면";
+    });
+}

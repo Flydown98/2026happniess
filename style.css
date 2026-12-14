@@ -559,3 +559,37 @@ select {
   display: flex; align-items: center; justify-content: center; font-weight: 750; padding-inline: .4rem;
 }
 .staff-prompt a { border: 1px solid #cdc5df; border-radius: 11px; text-decoration: none; }
+
+.admin-tabs { flex-wrap: wrap; }
+#checkin-monitor { background: #f5f4f9; padding-bottom: 2rem; }
+#checkin-monitor:fullscreen { padding: 2vw 4vw; overflow: auto; }
+.monitor-controls, .monitor-summary { display: flex; gap: .8rem 1.25rem; align-items: center; flex-wrap: wrap; }
+#checkin-sound[aria-pressed=true] { background: #006550; }
+#sound-note { margin: .7rem 0 1rem; font-size: .94rem; color: var(--muted); }
+.monitor-summary { background: #093f39; color: #fff; padding: 1.2rem 2rem; justify-content: space-between; border-radius: 1rem; }
+.monitor-summary strong { font-size: clamp(1.5rem, 3vw, 2.6rem); color: #fff1c3; }
+.monitor-summary span { font-size: clamp(1rem, 2vw, 1.5rem); }
+#checkin-feed h2 { margin: 1.4rem 0 .8rem; font-size: 1.2rem; }
+#checkin-feed h2 small { font-size: .87rem; color: var(--muted); font-weight: 500; }
+#checkin-feed ol { margin: 0; padding: 0; font-variant-numeric: tabular-nums; }
+#checkin-feed li {
+  display: grid; grid-template-columns: 1.15fr 2fr 1fr 1.15fr; align-items: center; gap: .5rem;
+  font-size: clamp(1rem, 1.65vw, 1.55rem); border-radius: .8rem; background: white; margin-bottom: .45rem;
+  padding: .9rem 1.3rem; border: 1px solid var(--line); color: #534c68;
+}
+#checkin-feed strong { overflow-wrap: anywhere; }
+#checkin-feed li strong { font-size: 1.35em; color: #211b36; }
+#checkin-feed li:first-child { border: 2px solid #99642a; background: #fff7e6; }
+#checkin-feed li:first-child[data-action=arrive] { background: #e3f8ed; border-color: #00956d; }
+#checkin-feed time { font-size: .85em; }
+#checkin-feed time b { display: inline-block; font-size: 1.2em; }
+#checkin-feed em { text-align: right; font-style: normal; font-weight: 800; color: #954013; }
+#checkin-feed [data-action=arrive] em { color: #00654e; }
+@media (max-width: 640px) {
+  #checkin-feed li { grid-template-columns: 1fr auto; padding: .8rem; }
+  #checkin-feed li span { grid-area: 1 / 1; }
+  #checkin-feed em { grid-area: 1 / 2; }
+  #checkin-feed small { text-align: right; }
+  .monitor-summary { padding: 1rem; }
+}
+#monitor-network:not(:empty) { background: #ffe7de; color: #82270a; padding: 1rem; font-weight: 700; }

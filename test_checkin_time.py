@@ -38,8 +38,31 @@ class TicketOpening(TestCase):
                             self.assertIsNone(db.execute("SELECT arrived_at FROM applications").fetchone()[0])
                         clock.now.return_value = datetime(2026, 12, 17, 7, tzinfo=timezone.utc)
                         client.request("GET", path)
-                        self.assertIn('value="arrive">', client.getresponse().read().decode())
-                        client.request("POST", path, data, {"Content-Type": "application/x-www-form-urlencoded"})
+                        page = client.getresponse().read().decode()
+                        self.assertIn('value="arrive">', page)
+                        self.assertIn('<dialog', page)
+                        headers = {"Content-Type": "application/x-www-form-urlencoded"}
+                        for minute, second in ((0, 0), (59, 59)):
+                            clock.now.return_value = datetime(2026, 12, 17, 7, minute, second, tzinfo=timezone.utc)
+                            client.request("POST", path, data, headers)
+                            warning = client.getresponse().read().decode()
+                            self.assertIn("담당 선생님께", warning)
+                            self.assertIn("취소", warning)
+                            self.assertNotIn("/live.js", warning)
+                            with app.database() as db:
+                                self.assertEqual(tuple(db.execute("SELECT arrived_at,arrival_status FROM applications").fetchone()), (None, "new"))
+                                self.assertFalse(app.raffle_candidates(db, False))
+                        proof = app.signature("onsite:" + token + ":staff")
+                        self.assertIn(proof, warning)
+                        client.request("POST", path, urlencode({"step": "staff-arrive", "proof": proof}), headers)
+                        client.getresponse().read()
+                        with app.database() as db:
+                            self.assertIsNotNone(db.execute("SELECT arrived_at FROM applications").fetchone()[0])
+                        app.record_on_site("cancel-arrival", 1)
+                        clock.now.return_value = datetime(2026, 12, 17, 8, tzinfo=timezone.utc)
+                        client.request("GET", path)
+                        self.assertNotIn("<dialog", client.getresponse().read().decode())
+                        client.request("POST", path, data, headers)
                         client.getresponse().read()
                         with app.database() as db:
                             self.assertIsNotNone(db.execute("SELECT arrived_at FROM applications").fetchone()[0])

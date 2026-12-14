@@ -913,8 +913,23 @@ def ticket_path(db, person_id):
     return f"/confirm/{row['confirmation_token']}" if row else None
 
 
-def check_in_open():
-    return datetime.now(KST) >= CHECK_IN_OPENS_AT
+def needs_staff_confirmation(now):
+    return CHECK_IN_OPENS_AT <= now < CHECK_IN_OPENS_AT + timedelta(hours=1)
+
+
+def staff_prompt(path, person, proof_key, guest_id=""):
+    guest_field = f'<input type="hidden" name="guest" value="{guest_id}">' if guest_id else ""
+    return f"""<div class="staff-prompt">
+        <strong>현장 담당자 확인</strong>
+        <h2>{"동반 이용인 " if guest_id else ""}{escape(person["name"])}님의 참여를 확인할까요?</h2>
+        <p>현장 접수 후 담당 선생님이 누르는 버튼입니다.</p>
+        <p>아직 담당 선생님께 이 화면을 보여드리지 않았다면 <strong>‘취소’</strong>를 눌러 주세요.</p>
+        <form method="post" action="{path}">
+          {guest_field}
+          <input type="hidden" name="proof" value="{signature(proof_key + ':staff')}">
+          <a class="button-quiet" href="{path}#personal-ticket" autofocus>취소</a>
+          <button name="step" value="staff-arrive">담당자 확인 완료</button>
+        </form></div>"""
 
 
 def record_on_site(action, application_id, *, companion_ticket=None, expected=None):
@@ -1083,7 +1098,7 @@ class App(BaseHTTPRequestHandler):
                   </section>
                   <section class="login-panel"><h1>{title}</h1>{content}</section>
                 </main>"""
-        live = status == 200 and (layout == "ticket" or urlsplit(self.path).path in ("/admin", "/admin/messages", "/admin/raffle"))
+        live = status == 200 and ((layout == "ticket" and self.command == "GET") or urlsplit(self.path).path in ("/admin", "/admin/messages", "/admin/raffle"))
         revision = '"' + hashlib.sha256(frame.encode()).hexdigest()[:24] + '"' if live else ""
         if live and self.command == "GET" and self.headers.get("If-None-Match") == revision:
             self.respond(304, headers={"ETag": revision})
@@ -1894,7 +1909,12 @@ class App(BaseHTTPRequestHandler):
             return
         arrived = bool(row["arrived_at"])
         meal_received = bool(row["meal_at"])
-        before_open = not check_in_open()
+        now = datetime.now(KST)
+        before_open = now < CHECK_IN_OPENS_AT
+        review = needs_staff_confirmation(now)
+        prompt = ""
+        if review and not arrived:
+            prompt = f'<dialog aria-label="현장 담당자 확인">{staff_prompt(path, row, "onsite:" + token)}</dialog>'
         check_disabled = " disabled" if arrived or before_open else ""
         meal_disabled = " disabled" if not arrived or meal_received else ""
         check_label = "참여 확인 완료" if arrived else "참여 확인"
@@ -1911,6 +1931,8 @@ class App(BaseHTTPRequestHandler):
             next_step = "참여가 확인되었습니다."
         if before_open and not arrived:
             next_step = f"참여 확인은 {CHECK_IN_OPENS_AT:%Y년 %m월 %d일} 오후 4시(한국시간)부터 가능합니다."
+        elif review and not arrived:
+            next_step = "현장 접수 시 담당 선생님께 이 화면을 보여 주세요."
         action_layout = "ticket-actions" if meal_button else "ticket-actions single-step"
         title = "도착이 완료되었습니다!" if arrived else "행사 참가권"
         guest_section = ""
@@ -1918,6 +1940,10 @@ class App(BaseHTTPRequestHandler):
             guest_id = guest["id"]
             guest_proof = signature(f"onsite:{token}:guest:{guest_id}")
             guest_arrived = bool(guest["arrived_at"])
+            guest_prompt = ""
+            if review and not guest_arrived:
+                content = staff_prompt(path, guest, f"onsite:{token}:guest:{guest_id}", guest_id)
+                guest_prompt = f'<dialog aria-label="동반 이용인 현장 담당자 확인">{content}</dialog>'
             guest_meal = ""
             if guest["meal_eligible"]:
                 disabled = " disabled" if not guest_arrived or guest["meal_at"] else ""
@@ -1928,7 +1954,7 @@ class App(BaseHTTPRequestHandler):
                 <input type="hidden" name="guest" value="{guest_id}">
                 <input type="hidden" name="proof" value="{guest_proof}">
                 <button name="step" value="arrive"{" disabled" if before_open or guest_arrived else ""}>
-                {"참여 확인 완료" if guest_arrived else "참여 확인"}</button>{guest_meal}</form>
+                {"참여 확인 완료" if guest_arrived else "참여 확인"}</button>{guest_meal}</form>{guest_prompt}
                 <p>{("도시락 수령 · " + kst(guest["meal_at"])) if guest["meal_at"] else "도시락 미수령" if guest["meal_eligible"] else "도시락 미대상"}</p></section>"""
         self.render(title, f"""
             <dl class="ticket-details">
@@ -1941,7 +1967,7 @@ class App(BaseHTTPRequestHandler):
               <button name="step" value="arrive"{check_disabled}>{check_label}</button>
               {meal_button}
             </form>
-            <p class="ticket-next">{next_step}</p>
+            {prompt}<p class="ticket-next">{next_step}</p>
             <dl class="ticket-results">
               <div><dt>참여 확인</dt><dd>{kst(row['arrived_at'])}</dd></div>
               {meal_result}
@@ -1963,7 +1989,7 @@ class App(BaseHTTPRequestHandler):
             self.respond(303, headers={"Location": path})
             return
         proof = form.get("proof", [""])[0]
-        if step not in ("arrive", "meal"):
+        if step not in ("arrive", "staff-arrive", "meal"):
             self.respond(400)
             return
         guest_id = form.get("guest", [""])[0]
@@ -1971,17 +1997,25 @@ class App(BaseHTTPRequestHandler):
             self.respond(400)
             return
         proof_key = f"onsite:{token}:guest:{guest_id}" if guest_id else "onsite:" + token
+        if step == "staff-arrive":
+            proof_key += ":staff"
         if not hmac.compare_digest(proof.encode(), signature(proof_key).encode()):
             self.render("참가권을 다시 열어 주세요", f'<p>이 화면의 확인 요청이 만료되었습니다.</p><a href="{path}">최신 참가권 열기</a>', 403, layout="ticket")
             return
         with database() as db:
-            row = db.execute("SELECT id FROM applications WHERE confirmation_token = ?", (token,)).fetchone()
-        if row is None:
-            self.confirmation(path)
-            return
-        if step != "arrive" or check_in_open():
-            record_on_site(step, int(guest_id) if guest_id else row["id"], companion_ticket=token if guest_id else None)
-        self.respond(303, headers={"Location": path})
+            row = db.execute("""SELECT id,name,arrived_at,companion_id FROM applications
+                WHERE confirmation_token=? AND canceled_at IS NULL""", (token,)).fetchone()
+            if guest_id and row:
+                row = db.execute("""SELECT id,name,arrived_at FROM applications WHERE id=? AND id=?
+                    AND category='복지관 이용인' AND canceled_at IS NULL""", (guest_id, row["companion_id"])).fetchone()
+        now = datetime.now(KST)
+        if row and (step == "meal" or now >= CHECK_IN_OPENS_AT):
+            # A stale page or browser without dialog support still needs the second tap.
+            if step == "arrive" and needs_staff_confirmation(now) and not row["arrived_at"]:
+                self.render("참여 확인 전 안내", staff_prompt(path, row, proof_key, guest_id), layout="ticket")
+                return
+            record_on_site("meal" if step == "meal" else "arrive", row["id"], companion_ticket=token if guest_id else None)
+        self.respond(303, headers={"Location": path + "#personal-ticket"})
 
     def on_site_action(self, action, form):
         person_id = form.get("id", [""])[0]

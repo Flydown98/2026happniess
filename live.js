@@ -98,3 +98,18 @@ picker?.addEventListener("input", event => {
     updateRecipients();
 });
 updateRecipients();
+
+// Delegate to the ticket because live updates replace the participant forms.
+document.addEventListener("submit", event => {
+    if (!event.target.matches(".ticket-actions") || event.submitter?.value !== "arrive") return;
+    const dialog = event.target.nextElementSibling;
+    if (!dialog?.showModal) return;
+    dialog.showModal();
+    event.preventDefault();
+});
+document.addEventListener("click", event => {
+    const cancel = event.target.closest("dialog .staff-prompt a");
+    if (!cancel) return;
+    event.preventDefault();
+    cancel.closest("dialog").close();
+});

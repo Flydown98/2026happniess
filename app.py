@@ -1580,16 +1580,28 @@ class App(BaseHTTPRequestHandler):
             pass_button = "" if w["passed"] else f"""<form action="/admin/raffle" method="post">{hidden}
                 <input type="hidden" name="round" value="{w['round']}"><button class="button-quiet" name="operation" value="pass">부재 패스</button></form>"""
             items.append(f"<li><strong>{w['round']}회 · {escape(identity)}</strong><small>{label} · {kst(w['drawn_at'])}</small>{pass_button}</li>")
-        message = {"already-drawn": "이미 처리된 회차입니다.", "empty": "추첨할 참가자가 없습니다."}.get(result, "")
         reset_label = "테스트 기록 초기화" if demo else "실제 추첨 기록 초기화"
-        reset = f"""<details><summary>{reset_label}</summary><form action="/admin/raffle" method="post">{hidden}
-          <input type="hidden" name="round" value="{next_round}">
-          <label><input type="checkbox" name="confirm" value="yes" required>당첨·패스 기록 {len(winners)}건을 지우고 1회부터 다시 시작합니다.</label>
-          <button name="operation" value="reset">{reset_label}</button></form></details>""" if winners else ""
+        message = {"already-drawn": "추첨 상태가 변경되었습니다. 현재 회차를 확인해 주세요.",
+                   "empty": "추첨할 참가자가 없습니다."}.get(result, "")
+        if result == "reset" and not winners and not busy:
+            message = f"{reset_label} 완료 · 1회부터 다시 시작할 수 있습니다."
+        if busy or not winners:
+            reason = "추첨 종료 후 초기화 가능" if busy else "초기화할 기록 없음"
+            reset = f"""<div class="raffle-reset-off"><button disabled>{reset_label}</button>
+                <small>{reason}</small></div>"""
+        else:
+            scope = ("실제 추첨 기록은 그대로 유지됩니다." if demo else
+                     "참여 확인·도시락·알림톡 기록은 유지됩니다. 이전 당첨자와 패스된 분도 현재 참여 확인 상태라면 다시 추첨 대상에 포함됩니다.")
+            reset = f"""<details id="raffle-reset"><summary>{reset_label}</summary>
+                <form action="/admin/raffle" method="post">{hidden}
+                  <input type="hidden" name="round" value="{next_round}">
+                  <p>{scope}</p>
+                  <label class="check"><input type="checkbox" name="confirm" value="yes" required>
+                  {"테스트" if demo else "실제"} 당첨·부재 패스 기록 {len(winners)}건을 모두 삭제합니다. 되돌릴 수 없습니다.</label>
+                  <button class="button-cancel" name="operation" value="reset">기록 삭제 후 1회부터 다시 시작</button>
+                </form></details>"""
         heading = "테스트 룰렛" if demo else "행운권 추첨"
         switch = '<a href="/admin/raffle">실제 행운권 추첨으로</a>' if demo else '<a href="/admin/raffle?mode=demo">테스트 룰렛 · 가상 5명</a>'
-        if busy:
-            reset = ""
         self.render(heading, f"""
           <div class="raffle-tools">{switch}<a href="/admin/raffle/screen?mode={mode}" target="_blank" rel="noopener">관객 전광판 열기 ↗</a></div>
           <p>{"가상 참가자 5명으로 연습합니다. 실제 추첨 기록에는 영향이 없습니다." if demo else "현장 참여 확인이 완료된 사람을 대상으로 추첨합니다."}</p>
@@ -1611,8 +1623,9 @@ class App(BaseHTTPRequestHandler):
                 {'자동 추첨 중…' if busy else '추첨 시작'}</button>
                 <span>제 {rolling or (next_round - 1 if busy else next_round)}회 · {'진행 중' if busy else f'대상 {len(candidates)}명'}</span>
             </form>
-            <p role="status">{message}</p><h2>당첨 결과</h2>
-            {('<ul>' + ''.join(items) + '</ul>') if items else '<p>아직 당첨자가 없습니다.</p>'}{reset}
+            <p role="status">{message}</p>
+            <div class="raffle-results-heading"><h2>당첨 결과</h2>{reset}</div>
+            {('<ul>' + ''.join(items) + '</ul>') if items else '<p>아직 당첨자가 없습니다.</p>'}
           </div></div>""", layout="dashboard")
 
     def show_messages(self, notice="", status=200, search=""):
@@ -2420,11 +2433,11 @@ class App(BaseHTTPRequestHandler):
             else:
                 self.messages_redirect(reset=count)
         elif action == "raffle":
-            mode = form.get("mode", ["live"])[0]
+            mode = form.get("mode", [""])[0]
             demo = mode == "demo"
             operation = form.get("operation", ["draw"])[0]
             number = form.get("round", [""])[0]
-            if mode not in ("demo", "live"):
+            if mode not in ("demo", "live") or form.get("mode") != [mode]:
                 self.respond(400)
                 return
             epoch = form.get("epoch", [""])[0]

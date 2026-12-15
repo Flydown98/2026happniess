@@ -629,3 +629,16 @@ select {
 @media(max-width:640px) {
   #raffle-console:fullscreen .controller-show { padding-top: 4rem; }
 }
+
+.raffle-results-heading, .raffle-reset-off {
+  display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: .65rem;
+}
+.raffle-results-heading { margin: 1rem 0; border-top: 1px solid var(--line); padding-top: 1rem; }
+.raffle-reset-off button { background: #eeebf3; color: var(--muted); cursor: not-allowed; }
+#raffle-reset summary {
+  cursor: pointer; padding: .7rem 1rem; border: 1px solid #d39891; border-radius: .65rem;
+  font-weight: 750; color: #972f28; background: #fff8f6;
+}
+#raffle-reset[open] { flex-basis: 100%; }
+#raffle-reset form { display: grid; justify-items: start; padding: 1rem; background: #fff8f6; margin: .5rem 0; }
+#raffle-reset .check input { flex-shrink: 0; }

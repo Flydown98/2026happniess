@@ -1136,6 +1136,7 @@ class App(BaseHTTPRequestHandler):
             if invitation:
                 header = """<nav class="invitation-links" aria-label="초대장 메뉴">
                     <a href="#personal-ticket">내 참가권 바로가기 ↓</a><a href="/invitation.webp?v=white-suit" target="_blank" rel="noopener">초대장 크게 보기 ↗</a>
+                    <a href="/event#directions" target="_blank" rel="noopener noreferrer">약도·주차·입구 거리뷰 ↗</a>
                   </nav><img class="invitation-poster" src="/invitation.webp?v=white-suit" width="1274" height="1800"
                     alt="2026 행복지킴이의 밤. 스무 번의 계절, Good Bye 2026 그대를 위한 밤. 천록담 출연.
                     12월 17일 목요일 오후 6시, 남양주체육문화센터 실내체육관. 식전공연, 기념식, 미니콘서트, 시상식.">"""

@@ -1,98 +1,97 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="936" height="866" viewBox="0 0 936 866" role="img" aria-labelledby="title desc" font-family="Noto Sans CJK KR, Malgun Gothic, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="800" viewBox="0 -174 800 800" font-family="Noto Sans CJK KR, Malgun Gothic, sans-serif" role="img" aria-labelledby="title desc">
 <title id="title">남양주체육문화센터 실내체육관 진입 약도</title>
-<desc id="desc">남서쪽 입구에서 체육관 서편을 지나거나 북동쪽 입구에서 종합운동장 동편과 남편을 돌아오세요. 운동장 북서쪽의 X 표시 길은 체육관으로 연결되지 않습니다. P는 주차장 위치이며 행사 주차 가능 구역은 추후 안내합니다.</desc>
+<desc id="desc">남서쪽에서는 야외공연장 옆 주차장으로, 북동쪽에서는 종합운동장 바깥을 돌아 오세요. 가장 가까운 주차장은 야외공연장과 실내체육관 사이입니다.</desc>
 <defs>
-  <path id="west" d="M393 455 Q421 451 446 442 Q463 435 449 407 Q434 379 440 355 Q442 344 455 341 L499 328 L526 314 Q532 313 534 320 L541 335"/>
-  <path id="east" d="M666 103 Q642 126 626 162 Q612 198 639 221 Q650 232 681 249 Q700 258 703 279 Q719 345 720 391 Q720 427 699 457 Q684 486 647 490 L611 494 Q604 494 593 483 Q575 469 550 462 Q514 451 519 426 L525 416"/>
-  <g id="p"><circle r="12" fill="#276ac3" stroke="white" stroke-width="2"/><text y="6" text-anchor="middle" fill="white" font-size="17" font-family="sans-serif" font-weight="bold">P</text></g>
+ <pattern id="bays" width="6" height="12" patternUnits="userSpaceOnUse"><rect width="6" height="12" fill="#c5dbd2"/><path d="M0 0V12" stroke="#8faeae" stroke-width="1.3"/></pattern>
+ <g id="p"><circle r="16" fill="#246bc5" stroke="white" stroke-width="3"/><text y="8" text-anchor="middle" fill="white" font-size="22" font-weight="bold">P</text></g>
+ <g id="field" fill="#dff0d9" stroke="#b0cda9" stroke-width="1.3">
+ <rect width="94" height="148"/><path d="M6 6H88V142H6Z M6 74H88 M22 6V30H72V6 M22 142V118H72V142 M36 6V14H58V6 M36 142V134H58V142" fill="none"/><circle cx="47" cy="74" r="13" fill="none"/></g>
+ <g id="court" fill="#dae8c0" stroke="#b0c89e"><rect width="20" height="38"/><path d="M3 0V38M17 0V38M0 19H20M3 9H17M3 29H17M10 9V29"/></g>
+ <g id="row"><rect width="116" height="20" fill="url(#bays)"/><path d="M0 10H116" stroke="#edf5eb" stroke-width="2"/></g>
+ <path id="south" d="M110 464L241 429L207 264L320 235L347 319"/>
+ <path id="north" d="M520 -11 Q507 54 560 78 C620 100 630 109 645 167 L683 331 Q691 366 665 423 C643 488 614 499 551 514 L494 527 Q407 537 388 476 L347 402"/>
+ <path id="arrow" d="M-10 -9L4 0 -10 9" fill="none" stroke="currentColor" stroke-width="6" stroke-linejoin="round" stroke-linecap="round"/>
 </defs>
-<!-- Neighbourhood blocks follow the extent and orientation of the supplied map. -->
-<rect width="936" height="866" fill="#f1f3f5"/>
-<g fill="#e0eed8">
- <path d="M0 337L181 326 189 446 150 465 124 621 76 708 0 718Z"/>
- <path d="M146 545Q161 452 215 461L342 474 327 735 86 737Z"/>
- <path d="M0 740L73 730 119 770H0Z"/>
+<rect y="-174" width="800" height="800" fill="#f1f3f6"/>
+<path fill="#cce8c2" d="M27 17L128 -83Q277 -162 369 -148Q438 -144 522 -12L587 14L529 48L708 132L733 361L689 543Q521 605 349 514L99 529Z"/>
+<path fill="#dfedd1" d="M0 473L88 489L312 447L428 527L549 568L690 538V600H0Z"/>
+<g fill="#e0e5ea" stroke="#d3dae0">
+ <path d="M0 283L47 281L52 440H0Z M0 -151H57L44 -34L0 -21Z M543 -104L618 -158L699 -74L605 -35Z M709 -130H810V-48H725Z M731 169H793V330H752Z M726 460H783V518H711Z"/>
+ <path d="M562 45L591 21L619 42L588 63Z M605 72L674 8L702 28L633 90Z M652 99L740 29L770 55L693 125Z"/>
 </g>
-<g stroke="#d1d6dc" stroke-width="1.5" fill="#e8ebef">
- <path d="M29 21L180 0H218L228 128 154 155 80 144Z"/>
- <path d="M23 194L149 171 240 175 290 302 42 313Z"/>
- <path d="M205 336L312 323 317 438 204 443Z"/>
- <path d="M380 534L647 528 708 551 668 747 365 737Z"/>
- <path d="M611 0H748L738 67 675 85Z"/>
- <path d="M765 109L936 104V145L837 164 771 217 692 200Z"/>
- <path d="M760 282L850 229 936 235V393L764 399Z"/>
+<g fill="#e1f0dc" stroke="#b9d7b3" stroke-width="1.5">
+ <path d="M30 18L115 -22L141 72Q53 97 30 18Z M130 -83L214 -101L229 -21Q153 -7 130 -83Z M242 -111L367 -145L393 -48Q265 -4 242 -111Z"/>
+ <path d="M59 157Q143 97 176 174L235 416L125 451Z"/>
+ <circle cx="130" cy="190" r="37"/><circle cx="130" cy="190" r="26"/><circle cx="180" cy="388" r="32"/><circle cx="180" cy="388" r="23"/>
+ <ellipse cx="280" cy="294" rx="40" ry="37"/><path d="M261 347L273 334L304 326L319 336L303 345L273 355Z"/>
 </g>
-<g fill="none" stroke="#ffffff" stroke-linecap="round" stroke-linejoin="round">
- <path stroke-width="17" d="M27 -12L91 143 139 162 248 153 M-10 200L90 174 139 162 M15 212L35 313Q39 329 57 328L307 313 355 297 M246 146Q270 97 320 67L430 15 486 -8 M340 455Q350 536 338 637L330 770 M-10 503L134 493Q160 486 181 469L218 457 350 459 M360 741L660 752 733 766 M854 84L948 96 M934 156Q854 153 813 194L749 254 M747 416L840 411 937 428"/>
- <path stroke-width="7" d="M26 206L94 198 120 233 181 201 245 196 M64 283L104 245 137 262 195 234 269 265 M403 559L483 608 536 580 588 606 650 566 M383 646L464 626 535 658 615 625 690 641 M404 713L475 664 532 702 604 671 661 687"/>
+<g transform="translate(181 76) rotate(-15) scale(1 .85)">
+ <use href="#field" x="-13" y="-121"/><use href="#field" x="91" y="-121"/>
+ <use href="#field" transform="translate(-107 14) rotate(-90) scale(.6 .75)"/>
+ <use href="#court" x="0" y="-164"/><use href="#court" x="28" y="-164"/><use href="#court" x="56" y="-164"/>
 </g>
-<g fill="#cdd3d9" stroke="#f8f6f0" stroke-width="2">
- <path d="M49 201l40 -12 4 12 -40 12z M105 208l30 -15 6 11 -30 16z M153 195l34 -9 4 13 -35 8z M204 202l27 -4 3 12 -27 5z M54 256l27 -19 8 10 -28 19z M126 282l32 -17 6 12 -32 17z M206 263l29 -14 7 12 -31 14z"/>
- <path d="M396 564l34 -13 5 12 -34 13z M463 575l35 -17 6 13 -34 16z M527 568l31 -14 6 12 -31 15z M584 564l32 10 -4 13 -32 -12z M410 620l38 -15 5 13 -37 14z M490 623l30 -15 7 12 -30 16z M557 624l35 -16 5 12 -35 16z M409 688l30 -15 7 13 -29 15z M504 680l33 -13 5 13 -33 13z M587 706l35 -16 6 13 -36 16z"/>
+<g transform="translate(550 261) rotate(-15)" fill="#e1f1db" stroke="#b4d2af" stroke-width="2">
+ <rect x="-86" y="-151" width="172" height="302" rx="85"/>
+ <rect x="-78" y="-143" width="156" height="286" rx="78"/>
+ <rect x="-70" y="-135" width="140" height="270" rx="70"/>
+ <use href="#field" transform="translate(-56 -100) scale(1.19 1.35)"/>
 </g>
-<g text-anchor="middle" fill="#545c54" font-size="17">
- <text x="153" y="71">경기남양주<tspan x="153" dy="21">아동보호전문기관</tspan></text>
- <text x="152" y="236">다산신도시센트럴<tspan x="152" dy="22">에일린의뜰</tspan></text>
- <text x="259" y="384">지금고등학교<tspan x="259" dy="19" font-size="14">(2027년 예정)</tspan></text>
- <text x="245" y="572">다산지금<tspan x="245" dy="21">공공주택지구</tspan></text>
- <text x="532" y="645">신안인스빌 퍼스트리버</text>
- <text x="152" y="319" font-size="14">다산지금로76번길</text>
- <text x="540" y="748" font-size="14">다산지금로123번길</text>
- <text x="337" y="595" transform="rotate(-88 337 595)" font-size="14">다산지금로</text>
+<g transform="translate(495 435) rotate(-15)"><rect width="143" height="55" fill="#e5f2dd"/><use href="#court" x="23" y="8"/><use href="#court" x="51" y="8"/><use href="#court" x="79" y="8"/><use href="#court" x="107" y="8"/></g>
+<g fill="none" stroke="white" stroke-width="15" stroke-linejoin="round">
+ <path stroke-width="29" d="M0 -8L28 19Q135 -99 310 -147Q418 -185 520 -11Q551 -40 800 -17 M24 -174Q-2 -53 28 19L86 174Q111 256 110 464 M0 451L110 464L94 566"/>
+ <path stroke-width="9" d="M520 -11L577 17L528 44L717 147L735 380L708 446L799 450 M576 76L701 -22 M717 146L800 111 M735 380L800 365"/>
+ <path d="M520 -11L452 146Q433 190 400 209L366 223L320 235 M400 209L445 274L481 406Q498 485 388 476 M241 429L347 402V319"/>
+ <use href="#north"/><use href="#south"/>
+ <path stroke-width="10" d="M206 265L169 113L401 48 M0 242L129 191L190 181 M130 190L180 388L125 404 M180 388L229 377 M180 388L194 441"/>
+ <circle cx="180" cy="388" r="31" stroke-width="5"/>
+ <path d="M246 396L314 378Q326 375 319 352L250 365L257 393 M231 230L202 110L270 93L301 211Z M224 104L254 224 M247 99L278 217"/>
+ <path stroke-width="9" d="M650 184L683 176 M648 143Q693 110 699 200L722 359L682 450Q659 503 608 521L504 548L494 527L478 454 M688 355L722 359 M650 463L683 450 M525 513L518 492L628 463 M246 455L337 432Q345 431 355 453L367 480L388 476"/>
 </g>
-<path d="M251 107 Q384 16 500 -8 Q572 -12 622 57 L677 109 L631 178 L741 274 L744 421 Q740 495 693 515 Q549 550 380 512 L328 333Z" fill="#d4ebcb"/>
-<g fill="none" stroke="#ffffff" stroke-width="17">
-  <path d="M197 -30 Q192 75 245 138 L322 329 Q350 411 354 470 L331 541"/>
-  <path d="M203 458 L340 460 L393 455"/><path d="M566 -12 Q607 34 666 103 Q724 83 865 99"/>
-  <path d="M628 177 Q667 119 726 111"/>
-  <path d="M626 170 Q608 215 588 257 Q572 291 531 314"/>
-  <use href="#west"/><use href="#east"/>
+<g fill="url(#bays)">
+ <use href="#row" transform="translate(217 114) rotate(76) scale(.91 .74)"/><use href="#row" transform="translate(240 108) rotate(76) scale(.91 .74)"/><use href="#row" transform="translate(263 102) rotate(76) scale(.91 .74)"/>
+ <use href="#row" transform="translate(265 368) rotate(-14) scale(.42 .67)"/>
+ <path d="M241 342L249 340L258 381L250 383Z M277 396L321 384L332 363L334 376L321 391L278 402Z"/>
+ <rect x="249" y="443" width="88" height="7" transform="rotate(-14 249 443)"/><rect x="251" y="462" width="86" height="7" transform="rotate(-14 251 462)"/>
+ <rect x="336" y="440" width="45" height="9" transform="rotate(63 336 440)"/>
+ <path d="M450 482L459 480L471 520H463Z M489 458L499 456L512 512L502 514Z"/>
+ <rect x="526" y="479" width="94" height="8" transform="rotate(-15 526 479)"/>
+ <rect x="506" y="531" width="110" height="9" transform="rotate(-14 506 531)"/>
+ <use href="#row" transform="translate(675 138) rotate(78) scale(.6 .75)"/>
+ <path d="M645 130L655 130L665 166L655 168Z M660 177L669 175L708 350L699 350Z M695 144L703 151L712 194L706 219L728 353L720 353L698 214L704 192Z M696 360L706 360L671 452L664 450Z"/>
 </g>
-<!-- The internal road spines and courts use the annotated reference's coordinates. -->
-<g fill="none" stroke="white" stroke-width="6" stroke-linejoin="round">
- <path d="M333 321L418 291 M439 336L416 247L549 210 M419 246L432 304 M397 315L417 389 M395 455L419 434 M448 441L511 428 M550 319Q572 345 586 403Q589 417 577 431"/>
- <path d="M712 261Q732 282 738 359L741 402Q735 463 696 492 M701 258L747 267 M608 493L671 481"/>
+<path d="M353 329L361 326L357 315L372 311L370 305L408 294L411 302L426 298L429 308L435 306L458 391L451 394L455 404L432 410Q435 428 420 431L410 417L386 422L383 415L376 415Z" fill="#a1d9ce" stroke="#358578" stroke-width="2"/>
+<g fill="#405b54" font-size="17" font-weight="bold" text-anchor="middle">
+ <text x="616" y="-83">청소년수련관</text><text x="254" y="26">축구장</text><text x="552" y="261" font-size="21">종합운동장</text>
+ <text x="568" y="455">테니스장</text><text x="280" y="298" font-size="15">야외공연장</text>
+ <text x="117" y="212" font-size="14">인라인스케이트장</text><text x="90" y="280" transform="rotate(78 90 280)">다산지금로</text>
+ <text x="653" y="96" transform="rotate(30 653 96)" font-size="14">경강로124번길</text>
 </g>
-<g fill="#c0dfb4" stroke="#accda1" stroke-width="1.5">
- <path d="M275 122L322 95 348 164Q315 184 289 156Z M315 65L349 47 367 91Q338 110 322 86Z M367 41L494 2 517 84Q443 128 395 103Z"/>
- <ellipse cx="478" cy="360" rx="22" ry="16"/><circle cx="417" cy="413" r="18"/>
+<g fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">
+ <use href="#south" stroke="#d73c37"/><use href="#north" stroke="#d73c37"/>
+ <path d="M241 429L232 400L270 389" stroke="#007564"/>
 </g>
-<defs>
- <g id="pitch" fill="#cbe4bf" stroke="#a3c794" stroke-width="1.2">
-  <rect width="55" height="97"/><path d="M0 48.5H55 M15 0V13H40V0 M15 97V84H40V97" fill="none"/><circle cx="27.5" cy="48.5" r="9" fill="none"/>
- </g>
-</defs>
-<g transform="rotate(-14 445 163)"><use href="#pitch" x="394" y="119"/><use href="#pitch" x="458" y="119"/><use href="#pitch" transform="translate(329 198) rotate(-90) scale(.84 .65)"/></g>
-<g transform="rotate(-13 640 338)">
- <rect x="585" y="249" width="111" height="179" rx="55" fill="#c4dfb7" stroke="#aac69f" stroke-width="2"/>
- <rect x="591" y="255" width="99" height="167" rx="49" fill="none" stroke="#accba1" stroke-width="2"/>
- <use href="#pitch" transform="translate(611 284) scale(1.06 1.1)"/>
+<g color="#d73c37">
+ <use href="#arrow" transform="translate(174 447) rotate(-15)"/><use href="#arrow" transform="translate(218 319) rotate(-102)"/><use href="#arrow" transform="translate(267 249) rotate(-15)"/><use href="#arrow" transform="translate(347 319) rotate(72)"/>
+ <use href="#arrow" transform="translate(558 77) rotate(23)"/><use href="#arrow" transform="translate(664 248) rotate(77)"/><use href="#arrow" transform="translate(661 433) rotate(116)"/><use href="#arrow" transform="translate(525 520) rotate(166)"/><use href="#arrow" transform="translate(347 402) rotate(-119)"/>
+ <use href="#arrow" transform="translate(270 389) rotate(-15)" color="#007564"/>
 </g>
-<g fill="#bed6b2" stroke="#a9c59c"><path d="M622 446l12 -3 4 17 -12 3z M638 442l12 -3 4 17 -12 3z M655 438l12 -3 4 17 -12 3z"/></g>
-<g fill="#e5ecee" stroke="#b1c5cc" stroke-width="1.5">
- <path d="M422 250L468 240 489 310 438 323Z"/>
- <path d="M467 395L502 385 508 405 473 415Z"/>
+<g stroke="#d73c37" stroke-width="5" fill="#fff" stroke-linecap="round"><circle cx="110" cy="464" r="9"/><circle cx="520" cy="-11" r="9"/><path d="M437 146l21 21m0 -21l-21 21"/></g>
+<g font-weight="bold" font-size="21" text-anchor="middle" fill="#9f2825" stroke="white" stroke-width="5" paint-order="stroke">
+ <text x="108" y="501">남서쪽 입구</text><text x="606" y="-4">북동쪽 입구</text>
+ <text x="366" y="140" font-size="16">체육관 연결 없음</text>
 </g>
-<g fill="none" stroke="#b1c5cc" stroke-width="2">
- <path d="M433 253L451 316 M443 250L461 313 M454 247L473 309"/>
+<use href="#p" x="378" y="-111"/><use href="#p" x="245" y="167"/><use href="#p" x="684" y="180"/><use href="#p" x="333" y="448"/><use href="#p" x="608" y="521"/>
+<circle cx="296" cy="371" r="22" fill="#007564" stroke="white" stroke-width="3"/>
+<text x="296" y="380" fill="white" font-weight="bold" text-anchor="middle" font-size="26">P</text>
+<path d="M274 371L187 349" stroke="#007564" stroke-width="3"/>
+<g text-anchor="middle" font-weight="bold" fill="white">
+ <rect x="15" y="328" width="183" height="40" rx="12" fill="#007564"/><text x="106" y="355" font-size="19">가장 가까운 주차장</text>
+ <rect x="350" y="340" width="119" height="39" rx="10" fill="#153957"/><text x="409" y="367" font-size="21">실내체육관</text>
+ <g fill="#9f2825" stroke="white" stroke-width="5" paint-order="stroke" font-size="19">
+ <text x="396" y="316">2층 정면</text><text x="406" y="403">1층 입구</text></g>
 </g>
-<path d="M496 351 Q525 336 568 338 L586 401 Q565 423 533 421 L507 404Z" fill="#d0dbe5" stroke="#99afbe" stroke-width="2"/>
-<g fill="none" stroke="#d34242" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"><use href="#east"/><use href="#west"/><path d="M435 368l4 -9 5 8 M530 330 L541 335 L545 323 M710 327l7 9 4 -10 M662 481l-8 8 11 2 M514 418 L525 416 L529 428"/></g>
-<g fill="#fffdf7" stroke="#d34242" stroke-width="4"><circle cx="393" cy="455" r="7"/><circle cx="666" cy="103" r="7"/></g>
-<g fill="#263e36" text-anchor="middle" font-size="16" font-weight="700">
- <text x="641" y="342">종합운동장</text>
- <text x="740" y="52" font-size="15">남양주시 청소년수련관</text>
- <text x="297" y="494" font-size="15">다산지금로94번길</text>
-</g>
-<g fill="#a52f37" font-weight="bold" font-size="19"><text x="679" y="123">북동쪽 입구</text><text x="270" y="440">남서쪽 입구</text></g>
-<rect x="473" y="359" width="129" height="36" rx="18" fill="#254460"/>
-<text x="537" y="383" text-anchor="middle" fill="white" font-size="18" font-weight="bold">실내체육관</text>
-<g stroke="#aa3d34" stroke-width="5" stroke-linecap="round"><path d="M580 249 L596 265 M596 249 L580 265"/></g>
-<path d="M580 250 L557 228 L500 228" fill="none" stroke="#aa3d34" stroke-width="1.5"/>
-<text x="552" y="221" text-anchor="end" fill="#803a32" font-weight="bold" font-size="16">체육관 연결 없음</text>
-<use href="#p" x="717" y="72"/><use href="#p" x="542" y="27"/><use href="#p" x="457" y="281"/><use href="#p" x="720" y="287"/><use href="#p" x="490" y="402"/><use href="#p" x="509" y="444"/><use href="#p" x="675" y="493"/>
-<rect x="0" y="770" width="936" height="96" fill="#ffffff"/>
-<path d="M48 804 H89" stroke="#d34242" stroke-width="5"/><text x="105" y="810" fill="#254460" font-size="19">체육관 진입 경로</text>
-<use href="#p" x="486" y="804"/><text x="510" y="810" fill="#263e36" font-size="19">주차장 위치</text>
-<text x="48" y="845" fill="#53615c" font-size="17">행사 당일 주차 가능 구역은 추후 안내합니다.</text>
+<rect y="568" width="800" height="58" fill="white"/>
+<path d="M30 597H74" stroke="#d73c37" stroke-width="6"/><use href="#arrow" color="#d73c37" transform="translate(74 597)"/>
+<use href="#p" x="290" y="597"/>
+<g fill="#153957" font-weight="bold" font-size="20"><text x="94" y="604">진입 방향</text><text x="318" y="604">주차장</text><text x="475" y="604">1층 편의점 앞 · 엘리베이터 이용</text></g>
 </svg>

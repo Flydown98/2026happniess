@@ -457,6 +457,23 @@ select {
 .event-guide img { display: block; width: 100%; height: auto; }
 .event-guide nav { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: 1rem; }
 .event-guide nav a { display: inline-flex; align-items: center; min-height: 44px; color: inherit; text-decoration: underline; text-underline-offset: .24em; }
+.event-guide #directions { word-break: keep-all; }
+.event-guide .entrances { gap: .6rem; }
+.event-guide .entrances a {
+  flex: 1 1 8.5rem; flex-direction: column; gap: .35rem; text-decoration: none;
+  background: #f0f8f6; color: #12483e; border: 1px solid #badbd2;
+  padding: .9rem .35rem .4rem; border-radius: 1rem; text-align: center;
+}
+.entrances b { font-size: 1.1rem; }
+.entrances span { font-size: .84rem; line-height: 1.5; }
+.entrances strong, .event-guide .map-expand {
+  display: grid; place-items: center; width: 100%; min-height: 46px; border-radius: .7rem;
+  color: white; background: #006b59; font-size: .94rem; font-weight: 700; text-decoration: none;
+}
+.entrances strong { margin-top: auto; }
+.event-guide .parking-note { margin: 1.1rem 0; }
+.event-guide .parking-note b { color: #006b59; }
+.event-guide .map-expand { margin: .6rem 0 1.25rem; background: #153957; }
 .event-guide iframe { width: 100%; height: clamp(16rem, 60vw, 23rem); border: 0; margin-top: 1rem; background: #f5f0e8; }
 
 .projection { margin: 0; background: #120e20; color: ivory; }

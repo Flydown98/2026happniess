@@ -8,8 +8,8 @@
  <rect width="94" height="148"/><path d="M6 6H88V142H6Z M6 74H88 M22 6V30H72V6 M22 142V118H72V142 M36 6V14H58V6 M36 142V134H58V142" fill="none"/><circle cx="47" cy="74" r="13" fill="none"/></g>
  <g id="court" fill="#dae8c0" stroke="#b0c89e"><rect width="20" height="38"/><path d="M3 0V38M17 0V38M0 19H20M3 9H17M3 29H17M10 9V29"/></g>
  <g id="row"><rect width="116" height="20" fill="url(#bays)"/><path d="M0 10H116" stroke="#edf5eb" stroke-width="2"/></g>
- <path id="south" d="M110 464L241 429L207 264L320 235L347 319"/>
- <path id="north" d="M520 -11 Q507 54 560 78 C620 100 630 109 645 167 L683 331 Q691 366 665 423 C643 488 614 499 551 514 L494 527 Q407 537 388 476 L347 402"/>
+ <path id="south" d="M110 464L241 429L207 264L320 235L366 223L386 281"/>
+ <path id="north" d="M520 -11 Q507 54 560 78 C620 100 630 109 645 167 L683 331 Q691 366 665 423 C643 488 614 499 551 514 L494 527 Q407 537 388 476 Q408 478 423 472 L421 442"/>
  <path id="arrow" d="M-10 -9L4 0 -10 9" fill="none" stroke="currentColor" stroke-width="6" stroke-linejoin="round" stroke-linecap="round"/>
 </defs>
 <rect y="-174" width="800" height="800" fill="#f1f3f6"/>
@@ -40,7 +40,7 @@
 <g fill="none" stroke="white" stroke-width="15" stroke-linejoin="round">
  <path stroke-width="29" d="M0 -8L28 19Q135 -99 310 -147Q418 -185 520 -11Q551 -40 800 -17 M24 -174Q-2 -53 28 19L86 174Q111 256 110 464 M0 451L110 464L94 566"/>
  <path stroke-width="9" d="M520 -11L577 17L528 44L717 147L735 380L708 446L799 450 M576 76L701 -22 M717 146L800 111 M735 380L800 365"/>
- <path d="M520 -11L452 146Q433 190 400 209L366 223L320 235 M400 209L445 274L481 406Q498 485 388 476 M241 429L347 402V319"/>
+ <path d="M520 -11L452 146Q433 190 400 209L366 223L320 235 M400 209L445 274L481 406Q498 485 388 476 M241 429L347 402V319L320 235 M347 402L388 476"/>
  <use href="#north"/><use href="#south"/>
  <path stroke-width="10" d="M206 265L169 113L401 48 M0 242L129 191L190 181 M130 190L180 388L125 404 M180 388L229 377 M180 388L194 441"/>
  <circle cx="180" cy="388" r="31" stroke-width="5"/>
@@ -71,8 +71,8 @@
  <path d="M241 429L232 400L270 389" stroke="#007564"/>
 </g>
 <g color="#d73c37">
- <use href="#arrow" transform="translate(174 447) rotate(-15)"/><use href="#arrow" transform="translate(218 319) rotate(-102)"/><use href="#arrow" transform="translate(267 249) rotate(-15)"/><use href="#arrow" transform="translate(347 319) rotate(72)"/>
- <use href="#arrow" transform="translate(558 77) rotate(23)"/><use href="#arrow" transform="translate(664 248) rotate(77)"/><use href="#arrow" transform="translate(661 433) rotate(116)"/><use href="#arrow" transform="translate(525 520) rotate(166)"/><use href="#arrow" transform="translate(347 402) rotate(-119)"/>
+ <use href="#arrow" transform="translate(174 447) rotate(-15)"/><use href="#arrow" transform="translate(218 319) rotate(-102)"/><use href="#arrow" transform="translate(267 249) rotate(-15)"/><use href="#arrow" transform="translate(386 281) rotate(71) scale(1.35)"/>
+ <use href="#arrow" transform="translate(558 77) rotate(23)"/><use href="#arrow" transform="translate(664 248) rotate(77)"/><use href="#arrow" transform="translate(661 433) rotate(116)"/><use href="#arrow" transform="translate(525 520) rotate(166)"/><use href="#arrow" transform="translate(421 442) rotate(-95) scale(1.35)"/>
  <use href="#arrow" transform="translate(270 389) rotate(-15)" color="#007564"/>
 </g>
 <g stroke="#d73c37" stroke-width="5" fill="#fff" stroke-linecap="round"><circle cx="110" cy="464" r="9"/><circle cx="520" cy="-11" r="9"/><path d="M437 146l21 21m0 -21l-21 21"/></g>
@@ -88,7 +88,7 @@
  <rect x="15" y="328" width="183" height="40" rx="12" fill="#007564"/><text x="106" y="355" font-size="19">가장 가까운 주차장</text>
  <rect x="350" y="340" width="119" height="39" rx="10" fill="#153957"/><text x="409" y="367" font-size="21">실내체육관</text>
  <g fill="#9f2825" stroke="white" stroke-width="5" paint-order="stroke" font-size="19">
- <text x="396" y="316">2층 정면</text><text x="406" y="403">1층 입구</text></g>
+ <text x="396" y="316">2층 정면</text><text x="415" y="407">1층 입구</text></g>
 </g>
 <rect y="568" width="800" height="58" fill="white"/>
 <path d="M30 597H74" stroke="#d73c37" stroke-width="6"/><use href="#arrow" color="#d73c37" transform="translate(74 597)"/>

@@ -6,6 +6,7 @@
   <meta name="description" content="2026 행복지킴이의 밤 공식 행사 포스터와 남양주체육문화센터 실내체육관 오시는 길">
   <title>행사 포스터와 오시는 길 · 2026 행복지킴이의 밤</title>
   <link rel="stylesheet" href="/style.css">
+  <script defer src="/venue.js"></script>
 </head>
 <body class="event-guide">
   <main>
@@ -21,20 +22,31 @@
       <strong>남양주체육문화센터 실내체육관</strong>
       <p>경기도 남양주시 다산지금로 91</p>
       <nav class="entrances" aria-label="입구별 네이버 거리뷰">
-        <a target="_blank" rel="noopener noreferrer" href="https://map.naver.com/p/search/%EC%8B%A4%EB%82%B4%EC%B2%B4%EC%9C%A1%EA%B4%80?c=18.54,0,0,0,adh&amp;p=if77OE2tlS3PZc8xTfWAuQ,160.78,-5.01,80,Float">
+        <a data-floor="2" data-guide="야외공연장 옆길을 따라 건물 정면의 2층 입구로 오세요." target="_blank" rel="noopener noreferrer" href="https://map.naver.com/p/search/%EC%8B%A4%EB%82%B4%EC%B2%B4%EC%9C%A1%EA%B4%80?c=18.54,0,0,0,adh&amp;p=if77OE2tlS3PZc8xTfWAuQ,160.78,-5.01,80,Float">
           <b>2층 정면 입구</b><span>정면에서 바로 입장</span><strong>네이버 거리뷰 ↗</strong>
         </a>
-        <a target="_blank" rel="noopener noreferrer" href="https://map.naver.com/p/search/%EC%8B%A4%EB%82%B4%EC%B2%B4%EC%9C%A1%EA%B4%80?c=18.64,0,0,0,adh&amp;p=kLVmmDbkPukn5M2D4TomQw,49.08,-4.89,80,Float">
-          <b>1층 편의점 앞</b><span>엘리베이터로 2층 이동</span><strong>네이버 거리뷰 ↗</strong>
+        <a data-floor="1" data-guide="편의점 앞 1층 입구로 들어와 엘리베이터를 타고 2층으로 올라오세요." target="_blank" rel="noopener noreferrer" href="https://map.naver.com/p/search/%EC%8B%A4%EB%82%B4%EC%B2%B4%EC%9C%A1%EA%B4%80?c=18.64,0,0,0,adh&amp;p=kLVmmDbkPukn5M2D4TomQw,49.08,-4.89,80,Float">
+          <b>1층 입구 · 편의점 앞</b><span>엘리베이터로 2층 이동</span><strong>네이버 거리뷰 ↗</strong>
         </a>
       </nav>
       <p class="parking-note"><b>가장 가까운 주차장은 야외공연장과 실내체육관 사이에 있어요.</b> 초록색 P를 찾아주세요. 남양주체육문화센터 내 다른 주차장도 모두 이용하실 수 있습니다.</p>
-      <a href="/venue-map.webp?v=entrances" aria-label="행사장 약도 크게 보기"><img src="/venue-map.webp?v=entrances" width="2400" height="2400" alt="빨간 화살표는 두 진입 경로, 초록색 P는 야외공연장 옆 가장 가까운 주차장, 파란색 P는 다른 주차장입니다."></a>
-      <a class="map-expand" href="/venue-map.webp?v=entrances">약도 크게 보기</a>
+      <p id="map-help" hidden>약도에서 <b>2층 정면</b> 또는 <b>1층 입구</b>를 눌러 위치를 크게 보고 거리뷰를 열어보세요.</p>
+      <div class="venue-plan"><a href="/venue-map.webp?v=floors2" aria-label="행사장 약도 크게 보기"><img src="/venue-map.webp?v=floors2" width="2400" height="2400" alt="빨간 화살표는 두 진입 경로, 초록색 P는 야외공연장 옆 가장 가까운 주차장, 파란색 P는 다른 주차장입니다."></a></div>
+      <a class="map-expand" href="/venue-map.webp?v=floors2">약도 크게 보기</a>
       <p><b>남서쪽 입구</b>에서 들어와 원형 광장을 지나 왼쪽으로 꺾으세요. 바로 오른쪽에 가장 가까운 주차장이 있습니다. 2층 정면으로 가려면 야외공연장을 끼고 오른쪽으로 돌아오세요.</p>
       <p><b>북동쪽 입구</b>에서는 종합운동장 바깥쪽을 따라 테니스장을 지나 1층 편의점 앞으로 오세요. × 표시 길은 체육관으로 이어지지 않습니다.</p>
       <nav aria-label="지도 앱에서 찾기"><a href="https://map.kakao.com/link/search/남양주체육문화센터%20실내체육관">카카오맵에서 보기</a><a href="https://map.naver.com/p/search/남양주체육문화센터%20실내체육관">네이버지도에서 보기</a></nav>
     </section>
+    <dialog id="large-plan" aria-label="행사장 약도 확대">
+      <div class="detail-bar"><b>입구를 눌러 거리뷰 보기</b><form method="dialog"><button autofocus>닫기 ×</button></form></div>
+      <div class="plan-scroll"><div class="venue-plan"></div></div>
+    </dialog>
+    <dialog id="entrance-detail" aria-labelledby="floor-heading">
+      <div class="detail-bar"><h2 id="floor-heading"></h2><form method="dialog"><button autofocus>닫기 ×</button></form></div>
+      <div class="floor-crop"><img src="/venue-map.webp?v=floors2" alt=""></div>
+      <p></p>
+      <a class="street-link" target="_blank" rel="noopener noreferrer"></a>
+    </dialog>
   </main>
 </body>
 </html>

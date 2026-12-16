@@ -475,6 +475,42 @@ select {
 .event-guide .parking-note b { color: #006b59; }
 .event-guide .map-expand { margin: .6rem 0 1.25rem; background: #153957; }
 .event-guide iframe { width: 100%; height: clamp(16rem, 60vw, 23rem); border: 0; margin-top: 1rem; background: #f5f0e8; }
+.venue-plan { position: relative; container-type: inline-size; }
+.venue-plan > a { display: block; }
+.venue-plan button {
+  position: absolute; transform: translate(-50%,-50%); min-height: 0; padding: .27em .52em;
+  background: #a52222; color: white; font-size: clamp(.75rem, 3.35cqw, 1.15rem);
+  border: 2px solid white; border-radius: 2rem; white-space: nowrap; box-shadow: 0 2px 6px #56271f42;
+}
+.venue-plan button::after { content: ""; position: absolute; inset: -6px 0; }
+.venue-plan button[data-floor="2"] { left: 49.5%; top: 60.8%; }
+.venue-plan button[data-floor="1"] { left: 51.9%; top: 71.6%; }
+.venue-plan button:focus-visible { outline: 3px solid #143752; }
+body:has(dialog[open]) { overflow: hidden; }
+#entrance-detail, #large-plan {
+  width: min(94vw, 32rem); max-height: 93vh; max-height: 93dvh; margin: auto;
+  padding: 1rem; border: 0; border-radius: 1.2rem; color: #153957; background: white;
+}
+#large-plan { width: min(98vw, 58rem); padding: .75rem; }
+.plan-scroll { overflow: auto; max-height: 72vh; max-height: 72dvh; }
+.plan-scroll .venue-plan { min-width: 700px; }
+#large-plan::backdrop, #entrance-detail::backdrop { background: #0b1c2eca; }
+.detail-bar { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-bottom: .8rem; }
+.detail-bar h2 { font-size: 1.22rem; margin: 0; }
+.detail-bar button { background: #edf2f4; color: #163951; padding: .5rem .75rem; white-space: nowrap; }
+.floor-crop { position: relative; overflow: hidden; aspect-ratio: 1.38; border-radius: .8rem; }
+.floor-crop img { position: absolute; width: 320%; max-width: none; left: 50%; top: 50%; }
+/* Center the 800-unit plan on the arrow and label for the selected floor. */
+[data-floor="2"] .floor-crop img { transform: translate(-49.5%, -57%); }
+[data-floor="1"] .floor-crop img { transform: translate(-52%, -75%); }
+.floor-crop::after {
+  content: ""; position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%);
+  width: 46%; height: 47%; border: 3px solid #cd2727; border-radius: 50%; box-shadow: 0 0 0 100vmax #ffffff80;
+}
+[data-floor="2"] .floor-crop::after { top: 56%; }
+[data-floor="1"] .floor-crop::after { top: 48%; }
+#entrance-detail p { word-break: keep-all; margin: 1rem .2rem; }
+.street-link { display: block; background: #006b59; color: white; padding: 1rem .4rem; border-radius: .8rem; text-align: center; text-decoration: none; font-weight: bold; }
 
 .projection { margin: 0; background: #120e20; color: ivory; }
 .raffle-show { position: relative; isolation: isolate; overflow: hidden; text-align: center; display: grid; align-content: center; justify-items: center; gap: clamp(.5rem, 2vh, 1.5rem); color: #fff4da; background: radial-gradient(ellipse at 50% 54%, #66395299, transparent 62%), linear-gradient(#100c22a8,#191126a8), #1d1429 url("/night.webp") center/cover; }

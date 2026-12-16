@@ -2298,11 +2298,12 @@ class App(BaseHTTPRequestHandler):
             if self.authenticated():
                 self.respond(200, roster_template(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                              {"Content-Disposition": 'attachment; filename="participants.xlsx"'})
-        elif path in ("/style.css", "/live.js", "/raffle.js", "/raffle-drum.mp3", "/night.webp", "/invitation.webp", "/venue-map.svg", "/venue-map.webp"):
+        elif path in ("/style.css", "/live.js", "/venue.js", "/raffle.js", "/raffle-drum.mp3", "/night.webp", "/invitation.webp", "/venue-map.svg", "/venue-map.webp"):
             mime = {
                 "/style.css": "text/css; charset=utf-8",
                 "/raffle-drum.mp3": "audio/mpeg",
                 "/raffle.js": "text/javascript; charset=utf-8",
+                "/venue.js": "text/javascript; charset=utf-8",
                 "/live.js": "text/javascript; charset=utf-8",
                 "/night.webp": "image/webp",
                 "/venue-map.webp": "image/webp",

@@ -27,6 +27,8 @@ KST = timezone(timedelta(hours=9))
 CHECK_IN_TEST_START = datetime(2026, 12, 14, tzinfo=KST)
 CHECK_IN_OPENS_AT = datetime(2026, 12, 17, 16, tzinfo=KST)
 ROOT = Path(__file__).resolve().parent
+VENUE_PANEL = (ROOT / "venue.html").read_text(encoding="utf-8")
+EVENT_PAGE = (ROOT / "event.html").read_text(encoding="utf-8").replace("<!-- venue-panel -->", VENUE_PANEL).encode()
 DB = Path(os.environ.get("DB_PATH", ROOT / "data" / "applications.sqlite3"))
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
 railway_domain = os.environ.get("RAILWAY_PUBLIC_DOMAIN", "")
@@ -1136,14 +1138,15 @@ class App(BaseHTTPRequestHandler):
             if invitation:
                 header = """<nav class="invitation-links" aria-label="초대장 메뉴">
                     <a href="#personal-ticket">내 참가권 바로가기 ↓</a><a href="/invitation.webp?v=white-suit" target="_blank" rel="noopener">초대장 크게 보기 ↗</a>
-                    <a href="/event#directions" target="_blank" rel="noopener noreferrer">약도·주차·입구 거리뷰 ↗</a>
+                    <a href="#directions">포스터 아래 약도 보기 ↓</a>
                   </nav><img class="invitation-poster" src="/invitation.webp?v=white-suit" width="1274" height="1800"
                     alt="2026 행복지킴이의 밤. 스무 번의 계절, Good Bye 2026 그대를 위한 밤. 천록담 출연.
                     12월 17일 목요일 오후 6시, 남양주체육문화센터 실내체육관. 식전공연, 기념식, 미니콘서트, 시상식.">"""
+                header += f'<section class="event-guide ticket-map" id="directions">{VENUE_PANEL}</section>'
             frame = f"""
-                <main class="ticket-shell" id="live-ticket" data-live>
+                <main class="ticket-shell" id="live-ticket">
                   {header}
-                  <article class="ticket-card" id="personal-ticket">
+                  <article class="ticket-card" id="personal-ticket" data-live>
                     <h1>{title}</h1>{content}
                   </article>
                 </main>"""
@@ -1163,6 +1166,8 @@ class App(BaseHTTPRequestHandler):
             self.respond(304, headers={"ETag": revision})
             return
         script = '<script defer src="/live.js"></script>' if live or 'id="selected-reminder"' in frame else ""
+        if invitation:
+            script += '<script defer src="/venue.js"></script>'
         if urlsplit(self.path).path == "/admin/raffle" and layout == "dashboard":
             script += '<script defer src="/raffle.js"></script>'
         if live:
@@ -2197,7 +2202,7 @@ class App(BaseHTTPRequestHandler):
         if path == "/":
             self.respond(302, headers={"Location": "/admin"})
         elif path in ("/event", "/event/"):
-            self.respond(200, (ROOT / "event.html").read_bytes(), "text/html; charset=utf-8")
+            self.respond(200, EVENT_PAGE, "text/html; charset=utf-8")
         elif path == "/healthz":
             with database() as db:
                 db.execute("SELECT 1 FROM applications LIMIT 1").fetchone()

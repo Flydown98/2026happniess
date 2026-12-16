@@ -24,6 +24,15 @@ class TicketOpening(TestCase):
                 thread.start()
                 client = HTTPConnection(*server.server_address)
                 try:
+                    for route in (path, "/event"):
+                        client.request("GET", route)
+                        html = client.getresponse().read().decode()
+                        self.assertEqual(html.count('class="venue-panel"'), 1)
+                        self.assertIn("p=rl0mlye9HiTDFZnlVxhxWg,86,10,80,Float", html)
+                        self.assertIn("p=if77OE2tlS3PZc8xTfWAuQ,160.78,-5.01,80,Float", html)
+                        self.assertLess(html.index('src="/invitation.webp'), html.index('class="venue-panel"'))
+                        if route == path:
+                            self.assertLess(html.index('class="venue-panel"'), html.index('id="personal-ticket" data-live'))
                     with patch.object(app, "datetime", wraps=datetime) as clock:
                         for day, hour, minute, second, enabled in (
                             (13, 23, 59, 59, False), (14, 0, 0, 0, True),
@@ -34,7 +43,7 @@ class TicketOpening(TestCase):
                             client.request("GET", path)
                             page = client.getresponse().read().decode()
                             self.assertEqual('value="arrive">' in page, enabled)
-                            self.assertNotIn("<dialog", page)
+                            self.assertNotIn('<dialog aria-label="현장 담당자 확인">', page)
                             client.request("POST", path, data, {"Content-Type": "application/x-www-form-urlencoded"})
                             client.getresponse().read()
                             with app.database() as db:
@@ -57,7 +66,7 @@ class TicketOpening(TestCase):
                         client.request("GET", path)
                         page = client.getresponse().read().decode()
                         self.assertIn('value="arrive">', page)
-                        self.assertIn('<dialog', page)
+                        self.assertIn('<dialog aria-label="현장 담당자 확인">', page)
                         headers = {"Content-Type": "application/x-www-form-urlencoded"}
                         for minute, second in ((0, 0), (59, 59)):
                             clock.now.return_value = datetime(2026, 12, 17, 7, minute, second, tzinfo=timezone.utc)
@@ -78,7 +87,7 @@ class TicketOpening(TestCase):
                         app.record_on_site("cancel-arrival", 1)
                         clock.now.return_value = datetime(2026, 12, 17, 8, tzinfo=timezone.utc)
                         client.request("GET", path)
-                        self.assertNotIn("<dialog", client.getresponse().read().decode())
+                        self.assertNotIn('<dialog aria-label="현장 담당자 확인">', client.getresponse().read().decode())
                         client.request("POST", path, data, headers)
                         client.getresponse().read()
                         with app.database() as db:

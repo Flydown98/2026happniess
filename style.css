@@ -606,6 +606,13 @@ body:has(dialog[open]) { overflow: hidden; }
 .reminder-history ul { list-style: none; padding: 0; max-height: 25rem; overflow: auto; }
 .reminder-history li { padding-block: .55rem; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .reminder-history small { display: block; color: var(--muted); }
+.schedule-board { display: grid; gap: 1rem; max-width: 52rem; word-break: keep-all; }
+.schedule-board .participant-edit { width: 100%; min-width: 0; gap: .75rem; overflow-wrap: anywhere; }
+.schedule-board .participant-edit:first-child { background: #f3f0ff; }
+.schedule-board .participant-edit:nth-child(2) { border-left: 5px solid #5941ad; }
+.schedule-cancel summary { display: inline-flex; align-items: center; min-height: 44px; padding: 0 .9rem; cursor: pointer; color: #a12229; background: #fff2ef; border-radius: .65rem; font-weight: 700; }
+.schedule-cancel button { background: #aa2525; }
+.schedule-cancel form { display: grid; gap: .6rem; margin-top: .6rem; }
 
 .ticket-card dialog {
   width: min(24rem, 92vw); border: 0; border-radius: 20px; padding: 1.4rem;

@@ -73,6 +73,28 @@ class SelectedReminder(TestCase):
         with app.database() as db:
             self.keys = [app.recipient_key(r) for r in app.notice_rows(db, "reminder")]
 
+    def test_schedule_board_after_restart_and_cancel(self):
+        app.change_reminder_schedule("11:00", "")
+        app.save_selected_reminder(None, "10:00", self.keys[:2])
+        app.init_database()
+        with app.database() as db:
+            schedule = db.execute("SELECT * FROM reminder_schedule").fetchone()
+            rows = app.notice_rows(db, "reminder")
+            summary = app.all_reminder_summary(schedule, rows, app.reminder_jobs(db))
+        self.assertIn("현재 예상 2명", summary)
+        self.assertIn("앞선 선택 예약 우선", summary)
+        self.assertIn("전체 예약 취소 확정", summary)
+        self.assertNotIn(rows[0]["phone"], summary)
+        app.change_reminder_schedule("", schedule["version"], cancel=True)
+        with self.assertRaises(ValueError):
+            app.change_reminder_schedule("", schedule["version"], cancel=True)
+        self.now.return_value = self.due + 3601
+        app.process_due_reminder()
+        with app.database() as db:
+            current = db.execute("SELECT * FROM reminder_schedule").fetchone()
+            self.assertIn("취소 완료", app.all_reminder_summary(current, rows, []))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM notices").fetchone()[0], 2)
+
     def test_selected_then_all(self):
         app.change_reminder_schedule("11:00", "")
         for invalid in ([], ["unknown"], [self.keys[0], "unknown"]):

@@ -613,6 +613,15 @@ body:has(dialog[open]) { overflow: hidden; }
 .schedule-cancel summary { display: inline-flex; align-items: center; min-height: 44px; padding: 0 .9rem; cursor: pointer; color: #a12229; background: #fff2ef; border-radius: .65rem; font-weight: 700; }
 .schedule-cancel button { background: #aa2525; }
 .schedule-cancel form { display: grid; gap: .6rem; margin-top: .6rem; }
+#ticket-log-search { max-width: 52rem; margin-bottom: .8rem; }
+.ticket-log [hidden] { display: none; }
+.ticket-booking { width: min(100%, 46rem); margin: 1rem 0; }
+.booking-heading, .ticket-log li { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: .6rem; }
+.ticket-booking summary { cursor: pointer; font-weight: bold; color: var(--purple); padding: .6rem 0; }
+.ticket-booking output { max-height: 6rem; overflow: auto; }
+.ticket-booking form { margin-top: .65rem; }
+.ticket-log .schedule-cancel summary { color: #a12229; }
+.ticket-log .schedule-cancel[open] { width: 100%; }
 
 .ticket-card dialog {
   width: min(24rem, 92vw); border: 0; border-radius: 20px; padding: 1.4rem;

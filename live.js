@@ -54,6 +54,7 @@ async function refresh() {
                 picker.elements.confirm.checked = false;
             }
             current.replaceWith(next);
+            if (next.id === "live-ticket-log") filterTicketLog();
             if (next.id === "checkin-feed") announceCheckins(next);
             if (next.id === "live-recipients") updateRecipients();
             if (summaryId) document.getElementById(summaryId)?.querySelector("summary")?.focus({ preventScroll: true });
@@ -83,6 +84,8 @@ async function refresh() {
 if (revision) window.setTimeout(refresh, delay);
 
 const picker = document.getElementById("selected-reminder");
+const pickVisible = document.getElementById("pick-visible");
+if (pickVisible && location.hash === "#book-tickets") picker.closest("details").open = true;
 function updateRecipients() {
     if (!picker) return;
     const compact = value => value.replace(/[\s-]/g, "").toLowerCase();
@@ -93,11 +96,21 @@ function updateRecipients() {
         label.hidden = !compact(label.textContent).includes(query);
         if (box.checked) selected.push(label.textContent.trim());
     }
+    if (pickVisible) {
+        const visible = [...picker.querySelectorAll("label:not([hidden]) [name=recipient]")];
+        const checked = visible.filter(box => box.checked).length;
+        pickVisible.disabled = !visible.length;
+        pickVisible.checked = !!checked && checked === visible.length;
+        pickVisible.indeterminate = !!checked && checked < visible.length;
+    }
     picker.querySelector("output").textContent = "선택 " + selected.length + "명  " + selected.join(", ");
     picker.querySelector("button").disabled = !selected.length;
 }
 picker?.addEventListener("input", event => {
-    if (event.target.name === "recipient") picker.elements.confirm.checked = false;
+    if (event.target === pickVisible) {
+        for (const box of picker.querySelectorAll("label:not([hidden]) [name=recipient]")) box.checked = pickVisible.checked;
+    }
+    if (event.target.name !== "confirm" && event.target.type !== "search") picker.elements.confirm.checked = false;
     updateRecipients();
 });
 updateRecipients();
@@ -291,3 +304,28 @@ if (monitor) {
         fullscreen.textContent = document.fullscreenElement ? "전체화면 종료" : "전체화면";
     });
 }
+
+const logSearch = document.getElementById("ticket-log-search");
+function filterTicketLog() {
+    const query = logSearch.value.trim().toLowerCase();
+    let count = 0;
+    for (const list of document.querySelectorAll(".ticket-log .reminder-history")) {
+        let found = false;
+        for (const row of list.querySelectorAll("li")) {
+            row.hidden = !row.querySelector("b").textContent.toLowerCase().includes(query);
+            if (!row.hidden) {
+                count++;
+                found = true;
+            }
+        }
+        list.parentElement.hidden = !found;
+        if (query && found) list.open = true;
+        // A group action would also affect people hidden by the filter.
+        const cancelAll = list.nextElementSibling;
+        if (cancelAll) cancelAll.hidden = !!query;
+    }
+    const output = document.getElementById("log-match-count");
+    output.hidden = !query;
+    output.textContent = "검색 결과 " + count + "건 · 묶음 취소는 검색을 지우면 표시됩니다.";
+}
+logSearch?.addEventListener("input", filterTicketLog);

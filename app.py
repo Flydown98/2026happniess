@@ -259,8 +259,12 @@ def init_database():
             fingerprint TEXT NOT NULL, due INTEGER NOT NULL, created INTEGER NOT NULL,
             state TEXT NOT NULL DEFAULT 'waiting', reason TEXT, changed INTEGER,
             PRIMARY KEY(batch,person_id))""")
-        db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS ticket_waiting_person
-                      ON ticket_reservations(person_id) WHERE state='waiting'""")
+        if "repeat_ok" not in {r["name"] for r in db.execute("PRAGMA table_info(ticket_reservations)")}:
+            db.execute("ALTER TABLE ticket_reservations ADD COLUMN repeat_ok INTEGER NOT NULL DEFAULT 0")
+        db.execute("DROP INDEX IF EXISTS ticket_waiting_person")
+        db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS ticket_waiting_time
+                      ON ticket_reservations(person_id,due) WHERE state='waiting'""")
+        db.execute("CREATE INDEX IF NOT EXISTS ticket_attempt_history ON ticket_reservations(person_id)")
         db.execute("""CREATE INDEX IF NOT EXISTS ticket_dispatch
                       ON ticket_reservations(state,due,person_id)""")
         db.execute("""CREATE TRIGGER IF NOT EXISTS invalidate_ticket_reservation
@@ -643,24 +647,58 @@ def ticket_schedule_time(timestamp):
     return datetime.fromtimestamp(timestamp, KST).strftime("%Y-%m-%d %H:%M")
 
 
-def save_ticket_reservation(day, clock, keys):
+def ticket_round_rows(db):
+    return db.execute("""SELECT a.*,
+        (SELECT MAX(r.rowid) FROM ticket_reservations r WHERE r.person_id=a.id) AS last_round,
+        (SELECT MIN(r.due) FROM ticket_reservations r WHERE r.person_id=a.id AND r.state='waiting') AS next_due
+        FROM applications a ORDER BY a.id DESC""").fetchall()
+
+
+def ticket_round_key(row):
+    # Bind a repeat request to the displayed round. A second submit must not create another batch.
+    return signature(repr((ticket_fingerprint(row), row["last_round"], row["next_due"],
+                           row["status"] == "new", row["ticket_attempt_at"])))
+
+
+def ticket_round_eligible(row):
+    return (row["phone"] and not row["canceled_at"] and provider_for(row["category"])
+            and row["status"] in ("new", "confirmed", "pending", "unknown", "failed"))
+
+
+def save_ticket_reservation(day, clock, keys, *, repeat=False, immediate=False, from_form=False):
     wanted = set(keys)
-    if not wanted or not day:
+    if not wanted or (not immediate and not day):
         raise ValueError("발송 날짜와 초대장을 받을 사람을 선택하세요.")
     batch = secrets.token_hex(12)
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
-        due = schedule_time(day, clock)
-        candidates = db.execute("""SELECT * FROM applications WHERE status='new'
-            AND canceled_at IS NULL AND phone!=''
-            AND id NOT IN (SELECT person_id FROM ticket_reservations WHERE state='waiting')""")
-        available = {ticket_fingerprint(r): r for r in candidates if provider_for(r["category"])}
-        if not wanted <= available.keys():
-            raise ValueError("예약 대상이 변경됐거나 이미 예약된 사람이 있습니다. 명단을 다시 확인하세요.")
         created = int(time.time())
-        db.executemany("""INSERT INTO ticket_reservations(batch,person_id,ticket,fingerprint,due,created)
-            VALUES(?,?,?,?,?,?)""", [(batch, available[k]["id"], available[k]["ticket"], k, due, created)
-                                     for k in wanted])
+        due = created if immediate else schedule_time(day, clock)
+        available = {}
+        for row in ticket_round_rows(db):
+            if not ticket_round_eligible(row):
+                continue
+            if not repeat and (row["status"] != "new" or row["next_due"] is not None):
+                continue
+            key = ticket_round_key(row) if from_form else ticket_fingerprint(row)
+            if key in wanted:
+                available[key] = row
+        if wanted != available.keys():
+            raise ValueError("발송 대상이나 예약이 변경됐습니다. 명단을 새로 확인하세요.")
+        for row in available.values():
+            if db.execute("""SELECT 1 FROM ticket_reservations WHERE person_id=?
+                    AND state='waiting' AND abs(due-?) < ?""", (row["id"], due, TICKET_RETRY_SECONDS)).fetchone():
+                raise ValueError("이미 같은 시간대에 예약한 사람이 있습니다. 1분 이상 간격을 두세요.")
+            if row["ticket_attempt_at"] and due - row["ticket_attempt_at"] < TICKET_RETRY_SECONDS:
+                raise ValueError("방금 발송한 사람이 있습니다. 마지막 발송에서 1분 후 다시 보내세요.")
+        if repeat:
+            # Adding an earlier round must not silently suppress a previously booked later round.
+            db.executemany("""UPDATE ticket_reservations SET repeat_ok=1
+                WHERE state='waiting' AND person_id=? AND due>?""",
+                [(r["id"], due) for r in available.values()])
+        db.executemany("""INSERT INTO ticket_reservations(batch,person_id,ticket,fingerprint,due,created,repeat_ok)
+            VALUES(?,?,?,?,?,?,?)""", [(batch, r["id"], r["ticket"], ticket_fingerprint(r), due, created, repeat)
+                                       for r in available.values()])
     send_ready.set()
     return batch
 
@@ -679,28 +717,36 @@ def cancel_ticket_reservation(batch, target):
 
 def claim_reserved_ticket():
     # Claim one recipient at a time so the rest of the batch can still be canceled.
-    query = """SELECT * FROM ticket_reservations WHERE state='waiting' AND due<=?
-               ORDER BY due,person_id LIMIT 1"""
+    query = """SELECT r.* FROM ticket_reservations r
+               LEFT JOIN applications a ON a.id=r.person_id
+               WHERE r.state='waiting' AND r.due<=?1
+                 AND (a.ticket_attempt_at IS NULL OR a.ticket_attempt_at<=?1-?2)
+               ORDER BY r.due,r.person_id LIMIT 1"""
     with database() as db:
-        if not db.execute(query, (time.time(),)).fetchone():
+        if not db.execute(query, (time.time(), TICKET_RETRY_SECONDS)).fetchone():
             return None
         db.execute("BEGIN IMMEDIATE")
         now = int(time.time())
-        while job := db.execute(query, (now,)).fetchone():
+        while job := db.execute(query, (now, TICKET_RETRY_SECONDS)).fetchone():
             row = db.execute("SELECT * FROM applications WHERE id=? AND ticket=?",
                              (job["person_id"], job["ticket"])).fetchone()
             reason = ""
             if datetime.fromtimestamp(job["due"], KST).date() != datetime.fromtimestamp(now, KST).date():
                 reason = "예약일 종료"
-            elif not row or row["canceled_at"] or not row["phone"] or row["status"] != "new":
-                reason = "참가 상태 또는 발송 기록 변경"
+            elif not row or row["canceled_at"] or not row["phone"] or row["status"] in ("queued", "sending"):
+                reason = "참가 상태 변경 또는 발송 진행 중"
+            elif not job["repeat_ok"] and row["status"] != "new":
+                reason = "이미 발송함"
             elif not provider_for(row["category"]) or ticket_fingerprint(row) != job["fingerprint"]:
                 reason = "발송 계정·템플릿 또는 대상 변경"
             db.execute("""UPDATE ticket_reservations SET state=?,reason=?,changed=?
                           WHERE batch=? AND person_id=?""",
                        ("excluded" if reason else "sending", reason or None, now, job["batch"], job["person_id"]))
             if not reason:
-                return db.execute("""UPDATE applications SET status='sending',reference=NULL,code=NULL,
+                # Stop the preceding pending record from inheriting the result of this new request.
+                db.execute("""UPDATE ticket_reservations SET state='unresolved', changed=?
+                    WHERE person_id=? AND state IN ('pending','unknown')""", (now, row["id"]))
+                return db.execute("""UPDATE applications SET status='sending',reference=NULL,code=NULL,confirmed_at=NULL,
                     ticket_attempt_at=?, confirmation_token=COALESCE(confirmation_token,?),ticket_account=?
                     WHERE id=? RETURNING *""", (now, secrets.token_urlsafe(32), account_for(row["category"]),
                                                row["id"])).fetchone()
@@ -940,26 +986,32 @@ def change_reminder_schedule(clock, version, cancel=False, *, day=None):
 
 def ticket_booking_panel(ready, waiting):
     options = "".join(f"""<label class="check"><input type="checkbox" name="recipient"
-        value="{ticket_fingerprint(row)}"><strong>{escape(row['name'])}</strong>
-        {escape(row['phone'])} · {escape(row['category'] or '미분류')}</label>"""
+        data-repeat="{int(row['status'] != 'new' or row['next_due'] is not None)}"
+        value="{ticket_round_key(row)}"><strong>{escape(row['name'])}</strong>
+        {escape(row['phone'])} · {escape(row['category'] or '미분류')} · {labels[row['status']]}
+        {(' · 예약 ' + ticket_schedule_time(row['next_due'])) if row['next_due'] else ''}</label>"""
         for row in sorted(ready, key=lambda r: (r["name"], r["phone"])))
     today = datetime.now(KST).date()
     return f"""<section class="participant-edit selected-reminder ticket-booking">
-      <div class="booking-heading"><h2>초대장 예약 발송</h2>
+      <div class="booking-heading"><h2>참가권 발송 · 재발송</h2>
         <a href="/admin/messages?stage=ticket-log" id="live-ticket-count" data-live>예약 로그 · 대기 {len(waiting)}명 →</a></div>
-      <details id="book-tickets"><summary>발송 날짜와 대상 선택</summary>
+      <details id="book-tickets"><summary>전체·선택 발송 및 예약</summary>
         <form id="selected-reminder" method="post" action="/admin/schedule-ticket">
           <input type="hidden" name="csrf" value="{csrf}">
-          <p>지금 선택한 사람에게만 개인 참가권을 보냅니다. 나중에 등록한 사람은 포함되지 않습니다. 예약일이 지나면 남은 발송은 종료됩니다.</p>
+          <label class="check"><input type="checkbox" id="include-sent" name="repeat" value="yes">
+            기존 발송·예약자 포함</label>
+          <p>같은 개인 참가권을 다시 보냅니다. 기존 예약도 유지됩니다. 두 번 예약하려면 시각을 1분 이상 띄워 주세요.</p>
           <div class="fields"><label>발송 날짜<input name="day" type="date" min="{today}" value="{today}" required></label>
           <label>발송 시각 (한국시간)<input name="clock" type="time" required></label></div>
           <input type="search" placeholder="이름, 전화번호, 소속 검색" aria-label="초대장 예약 대상 검색">
           <label class="check"><input type="checkbox" id="pick-visible">현재 보이는 사람 전체 선택</label>
-          <div class="recipient-list" id="live-recipients" data-live>{options or '예약 가능한 미발송 참가자가 없습니다.'}</div>
+          <div class="recipient-list" id="live-recipients" data-live>{options or '발송 가능한 참가자가 없습니다.'}</div>
+          <p id="ticket-empty" hidden>표시할 사람이 없습니다. 기존 발송·예약자 포함 또는 검색어를 확인하세요.</p>
           <output aria-live="polite">선택 0명</output>
           <label class="check"><input type="checkbox" name="confirm" value="yes" required>
           대상과 시간을 확인했습니다. 실제 알림톡 발송 비용이 발생합니다.</label>
-          <button name="action" value="save">초대장 발송 예약</button>
+          <button name="action" value="save">선택한 사람에게 예약 발송</button>
+          <button name="action" value="now" class="button-quiet" formnovalidate>선택한 사람에게 지금 발송</button>
         </form>
       </details></section>"""
 
@@ -984,6 +1036,7 @@ def ticket_log():
         batches.setdefault(item["batch"], []).append(item)
     cards = []
     now = time.time()
+    waiting_people = {r["person_id"] for r in records if r["state"] == "waiting"}
     waiting_total = 0
     for batch, group in batches.items():
         first = group[0]
@@ -1010,8 +1063,8 @@ def ticket_log():
         summary = " · ".join(f"{escape(k)} {n}명" for k, n in counts.items())
         cancel_all = ticket_cancel_control(batch, "all", f"이 예약의 남은 {pending}명 취소") if pending else ""
         card = f"""<section class="participant-edit">
-            <h2>예약 시각 · {ticket_schedule_time(first['due'])}</h2>
-            <small>예약 등록 {ticket_schedule_time(first['created'])} · 총 {len(group)}명</small>
+            <h2>{"즉시 발송" if first["due"] == first["created"] else "예약 시각"} · {ticket_schedule_time(first['due'])}</h2>
+            <small>등록 {ticket_schedule_time(first['created'])} · 총 {len(group)}명 · {"재발송 포함" if first["repeat_ok"] else "미발송자만"}</small>
             <strong>{summary}</strong>
             <details class="reminder-history" id="batch-{batch}">
               <summary>명단 보기 · 개별 취소</summary><ul>{''.join(lines)}</ul>
@@ -1021,10 +1074,10 @@ def ticket_log():
     history = "".join(card for _, card in sorted(cards)) or "<p>초대장 예약 내역이 없습니다.</p>"
     return f"""<div id="live-ticket-log" data-live class="schedule-board ticket-log">
       <div class="participant-edit">
-        <h2>초대장 예약 대기 {waiting_total}명</h2>
+        <h2>초대장 예약 대기 {len(waiting_people)}명 · {waiting_total}건</h2>
         <strong>{health}</strong>
         <p>한국시간 기준으로 자동 갱신됩니다. 발송 요청 전까지 취소할 수 있습니다.
-        취소한 사람은 다시 즉시 발송 대상에 포함됩니다.</p>
+        취소는 선택한 회차에만 적용됩니다.</p>
         <p id="log-match-count" hidden></p>
         <a href="/admin/messages#book-tickets">초대장 예약 등록 →</a>
       </div>{history}</div>"""
@@ -1965,9 +2018,8 @@ class App(BaseHTTPRequestHandler):
     def show_messages(self, notice="", status=200, search=""):
         with database() as db:
             db.execute("BEGIN")
-            waiting = {r["person_id"]: r["due"] for r in db.execute(
-                "SELECT person_id,due FROM ticket_reservations WHERE state='waiting'")}
-            rows = db.execute("SELECT * FROM applications ORDER BY id DESC").fetchall()
+            rows = ticket_round_rows(db)
+            waiting = {r["id"]: r["next_due"] for r in rows if r["next_due"] is not None}
         records = []
         now = time.time()
         for row in self.matching_participants(rows, search):
@@ -2024,7 +2076,7 @@ class App(BaseHTTPRequestHandler):
               <input type="hidden" name="csrf" value="{csrf}">
               <input type="hidden" name="through_id" value="{rows[0]['id']}">
               <input type="hidden" name="snapshot" value="{bulk_snapshot(ready)}">
-              <h3>알림톡 일괄 발송</h3><p>예약 대기 중인 사람을 제외한 미발송 대상에게 지금 보냅니다.</p>
+              <h3>미발송자만 일괄 발송</h3><p>예약 대기 중인 사람을 제외한 미발송 대상에게 지금 보냅니다.</p>
               {funding}
               <label class="check"><input type="checkbox" name="confirm" value="yes" required> 발송 대상과 템플릿을 확인했습니다.</label>
               <button>{len(ready)}명에게 즉시 일괄 발송</button>
@@ -2056,7 +2108,7 @@ class App(BaseHTTPRequestHandler):
                 </form>"""
         self.render("알림톡 발송", f"""
             {NOTICE_NAV}{feedback}{provider_notice}
-            {ticket_booking_panel(ready, waiting)}
+            {ticket_booking_panel([r for r in active_rows if ticket_round_eligible(r)], waiting)}
             <p class="test-link"><a href="/admin/test-alimtalk">알림톡 테스트 발송</a></p>
             <details><summary>테스트용 발송 기록 초기화</summary>
               <div id="live-reset" data-live>{reset_control or '초기화할 참가권 발송 기록이 없습니다.'}</div>
@@ -2844,9 +2896,10 @@ class App(BaseHTTPRequestHandler):
                                    event="delivery-reset" if changed else "reset-changed")
         elif action == "schedule-ticket":
             try:
-                if form.get("action") == ["save"] and form.get("confirm") == ["yes"]:
+                if form.get("action") in (["save"], ["now"]) and form.get("confirm") == ["yes"]:
                     save_ticket_reservation(form.get("day", [""])[0], form.get("clock", [""])[0],
-                                            form.get("recipient", []))
+                                            form.get("recipient", []), repeat=form.get("repeat") == ["yes"],
+                                            immediate=form["action"] == ["now"], from_form=True)
                 elif form.get("action") == ["cancel"]:
                     cancel_ticket_reservation(form.get("batch", [""])[0], form.get("target", [""])[0])
                 else:

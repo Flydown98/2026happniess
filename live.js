@@ -91,20 +91,31 @@ function updateRecipients() {
     const compact = value => value.replace(/[\s-]/g, "").toLowerCase();
     const query = compact(picker.querySelector("input[type=search]").value);
     const selected = [];
+    let repeats = 0;
+    const includeSent = picker.querySelector("#include-sent")?.checked;
     for (const box of picker.querySelectorAll("[name=recipient]")) {
         const label = box.closest("label");
-        label.hidden = !compact(label.textContent).includes(query);
-        if (box.checked) selected.push(label.textContent.trim());
+        const alreadySent = box.dataset.repeat === "1";
+        if (alreadySent && !includeSent) box.checked = false;
+        label.hidden = (alreadySent && !includeSent) || !compact(label.textContent).includes(query);
+        if (box.checked) {
+            selected.push(label.textContent.trim());
+            if (alreadySent) repeats++;
+        }
     }
     if (pickVisible) {
         const visible = [...picker.querySelectorAll("label:not([hidden]) [name=recipient]")];
         const checked = visible.filter(box => box.checked).length;
+        const empty = document.getElementById("ticket-empty");
+        if (empty) empty.hidden = !!visible.length;
         pickVisible.disabled = !visible.length;
         pickVisible.checked = !!checked && checked === visible.length;
         pickVisible.indeterminate = !!checked && checked < visible.length;
     }
-    picker.querySelector("output").textContent = "선택 " + selected.length + "명  " + selected.join(", ");
-    picker.querySelector("button").disabled = !selected.length;
+    picker.querySelector("output").textContent = pickVisible
+        ? "선택 " + selected.length + "명 · 기존 발송·예약자 " + repeats + "명 포함"
+        : "선택 " + selected.length + "명  " + selected.join(", ");
+    for (const button of picker.querySelectorAll("button")) button.disabled = !selected.length;
 }
 picker?.addEventListener("input", event => {
     if (event.target === pickVisible) {
@@ -114,6 +125,19 @@ picker?.addEventListener("input", event => {
     updateRecipients();
 });
 updateRecipients();
+if (pickVisible) picker.addEventListener("submit", event => {
+    if (!picker.elements.confirm.checked) {
+        event.preventDefault();
+        picker.elements.confirm.reportValidity();
+        return;
+    }
+    const when = event.submitter?.value === "now" ? "지금" :
+        picker.elements.day.value + " " + picker.elements.clock.value + " (한국시간)";
+    const count = picker.querySelector("output").textContent;
+    if (!window.confirm(count + "\n" + when + " 참가권을 발송할까요? 기존 예약은 유지되며 회차별로 비용이 발생합니다.")) {
+        event.preventDefault();
+    }
+});
 
 // Delegate to the ticket because live updates replace the participant forms.
 document.addEventListener("submit", event => {

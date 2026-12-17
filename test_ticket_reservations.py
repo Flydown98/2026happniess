@@ -98,3 +98,54 @@ class TicketReservations(TestCase):
         app.init_database()
         self.assertFalse(app.issue_next_ticket())
         self.assertIn("발송 결과 확인 필요", app.ticket_log())
+
+    def test_repeat_rounds_preserve_links_and_previous_results(self):
+        self.service.send.return_value = ("confirmed", "a", "4000")
+        self.book(self.keys[:2])
+        with self.assertRaises(ValueError):
+            app.save_ticket_reservation("2026-12-17", "16:00", self.keys[:2], repeat=True)
+        app.save_ticket_reservation("2026-12-17", "17:00", self.keys[:2], repeat=True)
+        self.clock.return_value = self.due
+        for _ in range(2):
+            self.assertTrue(app.issue_next_ticket())
+        self.assertFalse(app.issue_next_ticket())
+        app.init_database()
+        self.clock.return_value += 3600
+        self.service.send.return_value = ("failed", None, "error")
+        for _ in range(2):
+            self.assertTrue(app.issue_next_ticket())
+        self.assertFalse(app.issue_next_ticket())
+        sent = [c.args[0] for c in self.service.send.call_args_list]
+        self.assertEqual([r["confirmation_token"] for r in sent[:2]], [r["confirmation_token"] for r in sent[2:]])
+        self.assertIn("알림톡 수신 성공 2명", app.ticket_log())
+        self.assertIn("발송 실패 2명", app.ticket_log())
+
+    def test_repeat_now_and_replay_guard(self):
+        with app.database() as db:
+            db.execute("UPDATE applications SET status='confirmed', confirmation_token='existing' WHERE id=1")
+            keys = [app.ticket_round_key(r) for r in app.ticket_round_rows(db) if r["phone"]]
+        def submit(repeat):
+            return app.save_ticket_reservation("", "", keys, repeat=repeat, immediate=True, from_form=True)
+        with self.assertRaises(ValueError):
+            submit(False)
+        submit(True)
+        with self.assertRaises(ValueError):
+            submit(True)
+        self.assertTrue(app.issue_next_ticket())
+        self.assertTrue(app.issue_next_ticket())
+        self.assertEqual(self.service.send.call_args_list[0].args[0]["confirmation_token"], "existing")
+        self.clock.return_value += 90
+        with self.assertRaises(ValueError):
+            submit(True)
+
+    def test_insert_earlier_round_and_cancel_just_one_person(self):
+        batch = self.book(self.keys[:2])
+        app.save_ticket_reservation("", "", self.keys[:2], repeat=True, immediate=True)
+        self.assertEqual(app.cancel_ticket_reservation(batch, "1"), 1)
+        self.assertTrue(app.issue_next_ticket())
+        self.assertTrue(app.issue_next_ticket())
+        self.clock.return_value = self.due + 120
+        self.assertTrue(app.issue_next_ticket())
+        self.assertFalse(app.issue_next_ticket())
+        self.assertEqual(self.service.send.call_args.args[0]["id"], 2)
+        self.assertIn("결과 미확인", app.ticket_log())
